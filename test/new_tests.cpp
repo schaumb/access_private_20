@@ -349,6 +349,8 @@ int main() {
   using XT = type_accessor<"X", A>;
   using XT2 = type_accessor<"MYX", A>;
   static_assert(std::is_same_v<XT, XT2>);
+  // it is the type itself: the next line makes a copy
+  static_assert(!std::is_reference_v<XT>);
 
   XT copy_d = accessor<"d">(a);
 

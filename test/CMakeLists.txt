@@ -19,8 +19,16 @@ set_property(TARGET test3 PROPERTY CXX_STANDARD 20)
 set_property(TARGET test4 PROPERTY CXX_STANDARD 20)
 set_property(TARGET test5 PROPERTY CXX_STANDARD 20)
 
-# the operators of C++23: static operator(), static operator[], operator[] with more parameters
+# C++23: static operator(), static operator[], operator[] with more parameters, explicit object parameter
 if (NOT CMAKE_VERSION VERSION_LESS 3.20)
   add_executable(test5_cpp23 operator_tests.cpp)
   set_property(TARGET test5_cpp23 PROPERTY CXX_STANDARD 23)
+endif ()
+
+# C++26 reflection: gcc has it from version 16, behind a flag
+if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16
+    AND NOT CMAKE_VERSION VERSION_LESS 3.25)
+  add_executable(test6_reflection reflection_tests.cpp)
+  set_property(TARGET test6_reflection PROPERTY CXX_STANDARD 26)
+  target_compile_options(test6_reflection PRIVATE -freflection)
 endif ()

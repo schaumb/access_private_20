@@ -8,6 +8,11 @@
 #include <type_traits>
 #include <utility>
 
+// C++26 reflection, when the compiler has it (gcc 16: -std=c++26 -freflection)
+#if defined(__cpp_impl_reflection)
+#include <meta>
+#endif
+
 namespace access_private {
   template<class Ptr, class Res, bool Noexcept = true, bool Vararg = false, class ...Args>
   struct freeptr {
@@ -70,6 +75,20 @@ MEM_PTR_FROM_FREEPTR_NOE_VAR(&)
 MEM_PTR_FROM_FREEPTR_NOE_VAR(&&)
 
 #undef MEM_PTR_FROM_FREEPTR_NOE_VAR
+
+  // C++23: an explicit object member function may take its object by value (this M self)
+  template<class Res, class M, class ...Ts>
+    requires(std::is_class_v<M>)
+  memptr(Res (* t)(M, Ts...)) -> memptr<decltype(t), Res, M, false, false, Ts...>;
+  template<class Res, class M, class ...Ts>
+    requires(std::is_class_v<M>)
+  memptr(Res (* t)(M, Ts...) noexcept) -> memptr<decltype(t), Res, M, true, false, Ts...>;
+  template<class Res, class M, class ...Ts>
+    requires(std::is_class_v<M>)
+  memptr(Res (* t)(M, Ts..., ...)) -> memptr<decltype(t), Res, M, false, true, Ts...>;
+  template<class Res, class M, class ...Ts>
+    requires(std::is_class_v<M>)
+  memptr(Res (* t)(M, Ts..., ...) noexcept) -> memptr<decltype(t), Res, M, true, true, Ts...>;
 
   template<class Res, class M>
     requires(!std::is_function_v<Res>)
@@ -139,23 +158,6 @@ MEM_PTR_GETTER_CV(&&,&&)
   template<std::size_t N>
   static_string(char prefix, std::array<char, N> c) -> static_string<N + 1>;
 
-  // A C variadic function is registered as "name...". An accessor is found by the parameters of the
-  // function, and those are the same for f(int) and f(int, ...): they could not both be "f".
-  template<bool vararg, std::size_t N, class Tag>
-  consteval auto overload_name(const static_string<N, Tag> &name) {
-    if constexpr (vararg) {
-      std::array<char, N + 3> res{};
-      auto it = res.data();
-      for (std::size_t i = 0; i + 1 < N; ++i)
-        *it++ = name.arr[i];
-      for (int i = 0; i < 3; ++i)
-        *it++ = '.';
-      return static_string<N + 3, Tag>{res};
-    } else {
-      return name;
-    }
-  }
-
   // ix is at a bracket that closes: the index before the bracket that opens it
   constexpr std::size_t before_brackets(std::string_view sv, std::size_t ix, char open, char close) {
     for (std::size_t depth = 1; depth > 0;) {
@@ -209,15 +211,15 @@ MEM_PTR_GETTER_CV(&&,&&)
       // A function is printed as a declaration: "int __cdecl X::name(int) const &". The name is
       // before the parameter list, and what is after the list is not part of it.
       constexpr std::string_view sv = __FUNCSIG__;
-      constexpr auto last = [] (std::string_view sv, std::size_t ix) {
+      constexpr auto last = [] (std::string_view text, std::size_t ix) {
         const auto word = [&] (std::string_view w) {
-          const auto head = sv.substr(0, ix + 1);
+          const auto head = text.substr(0, ix + 1);
           return head.size() > w.size() && head.ends_with(w) &&
             (head[head.size() - w.size() - 1] == ' ' || head[head.size() - w.size() - 1] == ')');
         };
         while (true) {
           while (true) {
-            if (sv[ix] == ' ' || sv[ix] == '&')
+            if (text[ix] == ' ' || text[ix] == '&')
               --ix;
             else if (word("const"))
               ix -= 5;
@@ -226,30 +228,30 @@ MEM_PTR_GETTER_CV(&&,&&)
             else
               break;
           }
-          if (sv[ix] != ')')
+          if (text[ix] != ')')
             break;
-          ix = before_brackets(sv, ix, '(', ')');
+          ix = before_brackets(text, ix, '(', ')');
           // A function that returns a function pointer is "int (__cdecl *__cdecl X::name(void))(int)":
           // that was the parameter list of the returned function, the one of the member is inside.
-          if (sv[ix] != ')' || ends_with_operator(sv, ix, "::operator "))
+          if (text[ix] != ')' || ends_with_operator(text, ix, "::operator "))
             break;
           --ix;
         }
-        if (sv[ix] == '>' && !ends_with_operator(sv, ix, "::operator "))
-          ix = before_brackets(sv, ix, '<', '>');
+        if (text[ix] == '>' && !ends_with_operator(text, ix, "::operator "))
+          ix = before_brackets(text, ix, '<', '>');
         return ix;
       } (sv, sv.find_last_not_of(" >(}", sv.size() - 6));
     constexpr std::string_view operator_suffix = "operator ";
 #else
     constexpr std::string_view sv = __PRETTY_FUNCTION__;
-    constexpr auto last = [] (std::string_view sv, std::size_t ix) {
+    constexpr auto last = [] (std::string_view text, std::size_t ix) {
       // what closes the signature is cut, and with that the end of operator() and operator[] too
-      if (((sv[ix] == '(' && sv[ix + 1] == ')') || (sv[ix] == '[' && sv[ix + 1] == ']')) &&
-          sv.substr(0, ix).ends_with("::operator"))
+      if (((text[ix] == '(' && text[ix + 1] == ')') || (text[ix] == '[' && text[ix + 1] == ']')) &&
+          text.substr(0, ix).ends_with("::operator"))
         return ix + 1;
       // gcc prints the template arguments of a static member function template
-      if (sv[ix] == '>' && !ends_with_operator(sv, ix, "::operator"))
-        return before_brackets(sv, ix, '<', '>');
+      if (text[ix] == '>' && !ends_with_operator(text, ix, "::operator"))
+        return before_brackets(text, ix, '<', '>');
       return ix;
     } (sv, sv.find_last_not_of(" ])}"));
     constexpr std::string_view operator_suffix = "operator";
@@ -332,23 +334,23 @@ MEM_PTR_GETTER_CV(&&,&&)
 #   pragma GCC diagnostic push
 #   pragma GCC diagnostic ignored "-Wnon-template-friend"
 #   if __GNUC__ >= 16
-// the overload registry has to ask whether a slot is taken before it takes it
+// the registry has to ask whether a slot is taken before it takes it
 #   pragma GCC diagnostic ignored "-Wsfinae-incomplete"
 #   endif
 #endif
 
-  // Overload registry. What is registered for a name is also appended to a list, in the order of the
-  // access<...> instantiations. A call that finds nothing registered for exactly its arguments reads
-  // the list, and the compiler does the overload resolution on it.
-  // Key is the accessor without arguments: accessor_t<S> for members, accessor_t<S, Class> for statics.
+  // The registry. An access<...> appends what it gives access to at the end of the list of its name.
+  // A call reads the list of the name, and the compiler does the overload resolution on what is there.
+  // Key is the accessor without arguments: accessor_t<S> for the members of an object, and
+  // accessor_t<S, Class> for the static members of Class.
   template<class Key, std::size_t N>
   struct overload_slot {
     friend constexpr auto overload_at(overload_slot);
   };
 
-  template<class Key, std::size_t N, class Acc>
+  template<class Key, std::size_t N, class Entry>
   struct overload_fill {
-    friend constexpr auto overload_at(overload_slot<Key, N>) { return static_cast<Acc *>(nullptr); }
+    friend constexpr auto overload_at(overload_slot<Key, N>) { return static_cast<Entry *>(nullptr); }
   };
 
   // The number of the taken slots. An instantiation answers once, and the answer changes with every
@@ -361,21 +363,11 @@ MEM_PTR_GETTER_CV(&&,&&)
       return N;
   }
 
-  template<class Key, class Acc, std::size_t N = overload_count<Key, Acc>()>
-  struct overload_register : overload_fill<Key, N, Acc> {
+  template<class Key, class Entry, std::size_t N = overload_count<Key, Entry>()>
+  struct overload_register : overload_fill<Key, N, Entry> {
   };
 
-  // A C variadic function is on two lists: with the other overloads of the name, and on its own as
-  // "name...". For any other function the two keys are the same one.
-  template<class Acc, class Key, class Named>
-  struct overload_registers : overload_register<Key, Acc>, overload_register<Named, Acc> {
-  };
-
-  template<class Acc, class Key>
-  struct overload_registers<Acc, Key, Key> : overload_register<Key, Acc> {
-  };
-
-  template<class ...Accs>
+  template<class ...Ts>
   struct overload_list {
   };
 
@@ -395,171 +387,19 @@ MEM_PTR_GETTER_CV(&&,&&)
   template<class ...Ts>
   struct lookup;
 
-  // what is registered for exactly this accessor can be called with these arguments
-  template<class Acc, class ...Ts>
-  concept invocable_accessor = requires { std::invoke(get(Acc{}), std::declval<Ts>()...); };
+  // An entry of the registry. T is the pointer, or what converts to it; Type is what is known about
+  // it (memptr or freeptr); Base is the class of a static member, and void for the member of an object.
+  template<auto T, class Base, class Type>
+  struct overload_entry;
 
-  // The object of an exactly matching accessor: a pointer is taken by value, anything else by reference
-  template<class First>
-  using exact_object = std::conditional_t<std::is_pointer_v<std::remove_cvref_t<First>>,
-      std::remove_cvref_t<First>, First &&>;
+  // the entry of a private type: see type_access
+  template<class T>
+  struct type_entry;
 
-  template<static_string S, class First, class ...Ts>
-  concept exact_member = invocable_accessor<accessor_t<S, exact_object<First>, Ts...>, exact_object<First>, Ts...>;
-
-  template<class Key, class First, class ...Ts>
-  struct member_lookup;
-
-  template<class Key, class ...Ts>
-  struct static_lookup;
-
-  template<static_string S>
-    requires(S != static_string{""})
-  struct accessor_t<S> {
-    friend constexpr auto contain_type(accessor_t);
-    friend constexpr auto member_type(accessor_t);
-
-    template<class First, class ...Ts>
-      requires(std::is_pointer_v<std::remove_reference_t<First>>)
-    constexpr auto operator()(First f, Ts &&... ts) const
-      noexcept(memptr{get(accessor_t<S, std::remove_reference_t<First>, Ts...>{})}.is_noexcept)
-      -> decltype(std::invoke(get(accessor_t<S, std::remove_reference_t<First>, Ts...>{}), std::forward<First>(f), std::forward<Ts>(ts)...))
-    {
-      return std::invoke(get(accessor_t<S, std::remove_reference_t<First>, Ts...>{}),
-        std::forward<First>(f), std::forward<Ts>(ts)...);
-    }
-
-    template<class First, class ...Ts>
-      requires(std::is_class_v<std::remove_reference_t<First>>)
-    constexpr auto operator()(First &&f, Ts &&... ts) const
-      noexcept(memptr{get(accessor_t<S, First &&, Ts...>{})}.is_noexcept)
-      -> decltype(std::invoke(get(accessor_t<S, First &&, Ts...>{}), std::forward<First>(f), std::forward<Ts>(ts)...))
-    {
-      return std::invoke(get(accessor_t<S, First &&, Ts...>{}), std::forward<First>(f), std::forward<Ts>(ts)...);
-    }
-
-    // Nothing is registered for exactly these arguments: the member is looked up the way the compiler
-    // would do it. It may be in a base class of the object (even a private one), and the arguments
-    // may need a conversion to get to the parameters.
-    template<class First, class ...Ts>
-      requires(!exact_member<S, First, Ts...> &&
-        requires { member_lookup<accessor_t, First, Ts...>{}(std::declval<First>(), std::declval<Ts>()...); })
-    constexpr decltype(auto) operator()(First &&f, Ts &&... ts) const
-      noexcept(noexcept(member_lookup<accessor_t, First, Ts...>{}(std::declval<First>(), std::declval<Ts>()...)))
-    {
-      return member_lookup<accessor_t, First, Ts...>{}(std::forward<First>(f), std::forward<Ts>(ts)...);
-    }
-  };
-
-  template<static_string S, class A, class ...Args>
-    requires(S != static_string{""} && std::is_reference_v<A>)
-  struct accessor_t<S, A, Args...> : accessor_t<S> {
-    friend constexpr auto get(accessor_t);
-
-    template<class ...Ts>
-      requires(invocable_accessor<accessor_t, A, Ts...>)
-    constexpr decltype(auto) operator()(A f, Ts &&... ts) const
-      noexcept(memptr{get(accessor_t{})}.is_noexcept)
-    {
-      return std::invoke(get(accessor_t{}), std::forward<A>(f), std::forward<Ts>(ts)...);
-    }
-
-    // the name is spelled without "...", but only the C variadic function takes these arguments
-    template<class ...Ts>
-      requires(!invocable_accessor<accessor_t, A, Ts...> &&
-        invocable_accessor<accessor_t<overload_name<true>(S), A, Args...>, A, Ts...>)
-    constexpr decltype(auto) operator()(A f, Ts &&... ts) const
-      noexcept(memptr{get(accessor_t<overload_name<true>(S), A, Args...>{})}.is_noexcept)
-    {
-      return std::invoke(get(accessor_t<overload_name<true>(S), A, Args...>{}),
-        std::forward<A>(f), std::forward<Ts>(ts)...);
-    }
-  };
-
-  template<static_string S, class A, class ...Args>
-    requires(S != static_string{""} && std::is_pointer_v<A>)
-  struct accessor_t<S, A, Args...> :
-        accessor_t<S, std::remove_pointer_t<A>&, Args...>,
-        accessor_t<S, std::remove_pointer_t<A>&&, Args...> {
-    // What the two base classes get is defined together with this one, in pointer_access. A call
-    // instantiates this class to ask whether anything is registered for it: a definition here would
-    // be there for the base classes even when the answer is no.
-    friend constexpr auto get(accessor_t);
-
-    template<class ...Ts>
-      requires(invocable_accessor<accessor_t, A, Ts...>)
-    constexpr decltype(auto) operator()(A f, Ts &&... ts) const
-      noexcept(memptr{get(accessor_t{})}.is_noexcept)
-    {
-      return std::invoke(get(accessor_t{}), f, std::forward<Ts>(ts)...);
-    }
-
-    // the name is spelled without "...", but only the C variadic function takes these arguments
-    template<class ...Ts>
-      requires(!invocable_accessor<accessor_t, A, Ts...> &&
-        invocable_accessor<accessor_t<overload_name<true>(S), A, Args...>, A, Ts...>)
-    constexpr decltype(auto) operator()(A f, Ts &&... ts) const
-      noexcept(memptr{get(accessor_t<overload_name<true>(S), A, Args...>{})}.is_noexcept)
-    {
-      return std::invoke(get(accessor_t<overload_name<true>(S), A, Args...>{}), f, std::forward<Ts>(ts)...);
-    }
-  };
-
-  template<static_string S, class Base>
-    requires(S != static_string{""} && std::is_class_v<Base>)
-  struct accessor_t<S, Base> {
-    friend constexpr auto get(accessor_t);
-
-    template<class ...Ts>
-      requires(std::is_function_v<std::remove_pointer_t<decltype(get(accessor_t<S, Base, Ts...>{}))>>)
-    constexpr auto operator()(Ts &&... ts) const
-    noexcept(freeptr{get(accessor_t<S, Base, Ts...>{})}.is_noexcept)
-      -> decltype(std::invoke(get(accessor_t<S, Base, Ts...>{}), std::forward<Ts>(ts)...))
-    {
-      return std::invoke(get(accessor_t<S, Base, Ts...>{}), std::forward<Ts>(ts)...);
-    }
-
-    template<class ...Ts>
-      requires(!std::is_function_v<std::remove_pointer_t<decltype(get(accessor_t<S, Base, Ts...>{}))>> &&
-            sizeof...(Ts) == 0)
-    constexpr auto operator()(Ts &&...) const noexcept
-          -> decltype(*get(accessor_t<S, Base, Ts...>{})) {
-      return *get(accessor_t<S, Base, Ts...>{});
-    }
-
-    // nothing is registered for exactly these arguments: overload resolution on what is registered
-    template<class ...Ts>
-        requires(!requires { get(accessor_t<S, Base, Ts...>{}); } &&
-          requires { static_lookup<accessor_t, Ts...>{}(std::declval<Ts>()...); })
-    constexpr decltype(auto) operator()(Ts &&... ts) const
-      noexcept(noexcept(static_lookup<accessor_t, Ts...>{}(std::declval<Ts>()...)))
-    {
-      return static_lookup<accessor_t, Ts...>{}(std::forward<Ts>(ts)...);
-    }
-  };
-
-
-  template<static_string S, class Base, class ...Args>
-    requires(S != static_string{""} && std::is_class_v<Base> && sizeof...(Args) > 0)
-  struct accessor_t<S, Base, Args...> {
-    friend constexpr auto get(accessor_t);
-
-    template<class ...Ts>
-      requires(invocable_accessor<accessor_t, Ts...>)
-    constexpr decltype(auto) operator()(Ts &&... ts) const
-      noexcept(freeptr{get(accessor_t{})}.is_noexcept) {
-      return std::invoke(get(accessor_t{}), std::forward<Ts>(ts)...);
-    }
-
-    // the name is spelled without "...", but only the C variadic function takes these arguments
-    template<class ...Ts>
-      requires(!invocable_accessor<accessor_t, Ts...> &&
-        invocable_accessor<accessor_t<overload_name<true>(S), Base, Args...>, Ts...>)
-    constexpr decltype(auto) operator()(Ts &&... ts) const
-      noexcept(freeptr{get(accessor_t<overload_name<true>(S), Base, Args...>{})}.is_noexcept) {
-      return std::invoke(get(accessor_t<overload_name<true>(S), Base, Args...>{}), std::forward<Ts>(ts)...);
-    }
-  };
+  // The first argument of an accessor after the name, to pick the C variadic function by hand:
+  // accessor<"f", vararg> is f(int, ...) where there is f(int) too.
+  // What follows it is the same as without it: accessor<"f", vararg, A &, int>, accessor<"f", vararg, Class>.
+  struct vararg;
 
   // class of the object a member is asked from: First is cv C &, cv C or cv C *
   template<class First>
@@ -601,16 +441,57 @@ MEM_PTR_GETTER_CV(&&,&&)
 #   pragma GCC diagnostic pop
 #endif
 
-  // repeats the access on the base class Owner of the object
-  template<static_string S, class Owner>
-  struct via_base {
-    template<class First, class ...Ts>
-    constexpr auto operator()(First &&f, Ts &&... ts) const
-      noexcept(noexcept(accessor_t<S>{}(as_base<Owner>(std::forward<First>(f)), std::forward<Ts>(ts)...)))
-      -> decltype(accessor_t<S>{}(as_base<Owner>(std::forward<First>(f)), std::forward<Ts>(ts)...))
-    {
-      return accessor_t<S>{}(as_base<Owner>(std::forward<First>(f)), std::forward<Ts>(ts)...);
-    }
+  // what a call asks from an entry before it makes a function of it
+  template<class Entry>
+  struct entry_traits;
+
+  template<auto T, class Base, class Ptr, class Res, class Class, bool noexc, bool varg, class ...Args>
+  struct entry_traits<overload_entry<T, Base, memptr<Ptr, Res, Class, noexc, varg, Args...>>> {
+    using owner = object_class<Class>;
+    using parameters = overload_list<Args...>;
+    constexpr static bool variadic = varg;
+  };
+
+  template<auto T, class Base, class Ptr, class Res, bool noexc, bool varg, class ...Args>
+  struct entry_traits<overload_entry<T, Base, freeptr<Ptr, Res, noexc, varg, Args...>>> {
+    using owner = Base;
+    using parameters = overload_list<Args...>;
+    constexpr static bool variadic = varg;
+  };
+
+  template<class T>
+  struct entry_traits<type_entry<T>> {
+    using owner = void;
+    using parameters = overload_list<>;
+    constexpr static bool variadic = false;
+  };
+
+  template<class Entry>
+  using entry_owner = typename entry_traits<Entry>::owner;
+
+  // Which entries take part in a call. Two things narrow them, and both have to fit.
+  // The kind: every overload of the name, or the C variadic ones only for accessor<"name", vararg, ...>.
+  struct all_overloads {
+    template<class Entry>
+    constexpr static bool fits = true;
+  };
+
+  struct variadic_overloads {
+    template<class Entry>
+    constexpr static bool fits = entry_traits<Entry>::variadic;
+  };
+
+  // The parameters: any, or exactly these when the accessor spells them out. A C variadic function
+  // with these parameters fits too: it is there for a call that has more arguments.
+  struct any_parameters {
+    template<class Entry>
+    constexpr static bool fits = true;
+  };
+
+  template<class ...Args>
+  struct parameters {
+    template<class Entry>
+    constexpr static bool fits = std::is_same_v<typename entry_traits<Entry>::parameters, overload_list<Args...>>;
   };
 
   template<class ...Fs>
@@ -618,157 +499,297 @@ MEM_PTR_GETTER_CV(&&,&&)
     using Fs::operator()...;
   };
 
-  // an overload that takes no part: the using-declaration of overload_set still needs a name to find
-  template<class Acc>
+  // an entry that takes no part: the using-declaration of overload_set still needs a name to find
+  template<class Entry>
   struct no_candidate {
     void operator()(no_candidate) const = delete;
   };
 
   // A registered member as an ordinary function, for the overload resolution of the compiler.
-  template<class Acc, bool vararg = decltype(memptr{get(Acc{})})::has_vararg>
+  // Object is its object parameter, Args are the parameters the member is declared with.
+  // address: what is registered takes a pointer to the object, and this one takes the object.
+  template<auto T, bool address, bool noexc, bool varg, class Object, class ...Args>
   struct member_candidate;
 
-  template<static_string S, class A, class ...Args>
-  struct member_candidate<accessor_t<S, A, Args...>, false> {
-    constexpr auto operator()(A f, Args ...args) const
-      noexcept(decltype(memptr{get(accessor_t<S, A, Args...>{})})::is_noexcept)
-      -> decltype(std::invoke(get(accessor_t<S, A, Args...>{}), std::forward<A>(f), std::forward<Args>(args)...))
-    {
-      return std::invoke(get(accessor_t<S, A, Args...>{}), std::forward<A>(f), std::forward<Args>(args)...);
+  template<auto T, bool address, bool noexc, class Object, class ...Args>
+  struct member_candidate<T, address, noexc, false, Object, Args...> {
+    constexpr decltype(auto) operator()(Object object, Args ...args) const noexcept(noexc) {
+      if constexpr (address)
+        return std::invoke(memptr{+T}.ptr, std::addressof(object), std::forward<Args>(args)...);
+      else
+        return std::invoke(memptr{+T}.ptr, std::forward<Object>(object), std::forward<Args>(args)...);
     }
   };
 
   // The C variadic one is a template: for the same arguments the compiler prefers f(int) to f(int, ...)
-  template<static_string S, class A, class ...Args>
-  struct member_candidate<accessor_t<S, A, Args...>, true> {
+  template<auto T, bool address, bool noexc, class Object, class ...Args>
+  struct member_candidate<T, address, noexc, true, Object, Args...> {
     template<class ...Va>
-    constexpr auto operator()(A f, Args ...args, Va &&... va) const
-      noexcept(decltype(memptr{get(accessor_t<S, A, Args...>{})})::is_noexcept)
-      -> decltype(std::invoke(get(accessor_t<S, A, Args...>{}), std::forward<A>(f), std::forward<Args>(args)...,
-                              std::forward<Va>(va)...))
-    {
-      return std::invoke(get(accessor_t<S, A, Args...>{}), std::forward<A>(f), std::forward<Args>(args)...,
-                         std::forward<Va>(va)...);
+    constexpr decltype(auto) operator()(Object object, Args ...args, Va &&... va) const noexcept(noexc) {
+      if constexpr (address)
+        return std::invoke(memptr{+T}.ptr, std::addressof(object), std::forward<Args>(args)...,
+                           std::forward<Va>(va)...);
+      else
+        return std::invoke(memptr{+T}.ptr, std::forward<Object>(object), std::forward<Args>(args)...,
+                           std::forward<Va>(va)...);
     }
   };
 
-  template<class Acc>
+  // the functions an entry is for the overload resolution
+  template<class Entry>
   struct member_candidates;
 
-  // registered with a reference: a ref-qualified member function
-  template<static_string S, class A, class ...Args>
-    requires(std::is_reference_v<A>)
-  struct member_candidates<accessor_t<S, A, Args...>> : member_candidate<accessor_t<S, A, Args...>> {
+  // & or && after the member function, or a function that takes its object by reference
+  template<auto T, class Ptr, class Res, class Class, bool noexc, bool varg, class ...Args>
+    requires(std::is_reference_v<Class>)
+  struct member_candidates<overload_entry<T, void, memptr<Ptr, Res, Class, noexc, varg, Args...>>> :
+      member_candidate<T, false, noexc, varg, Class, Args...> {
   };
 
-  // registered with a pointer: it is there for lvalues and rvalues too
-  template<static_string S, class A, class ...Args>
-    requires(std::is_pointer_v<A>)
-  struct member_candidates<accessor_t<S, A, Args...>> : overload_set<
-      member_candidate<accessor_t<S, A, Args...>>,
-      member_candidate<accessor_t<S, std::remove_pointer_t<A> &, Args...>>,
-      member_candidate<accessor_t<S, std::remove_pointer_t<A> &&, Args...>>> {
+  // A member function without & or &&, or a function that takes a pointer to its object:
+  // it is there for a pointer, an lvalue and an rvalue
+  template<auto T, class Ptr, class Res, class Class, bool noexc, bool varg, class ...Args>
+    requires(std::is_pointer_v<Class>)
+  struct member_candidates<overload_entry<T, void, memptr<Ptr, Res, Class, noexc, varg, Args...>>> : overload_set<
+      member_candidate<T, false, noexc, varg, Class, Args...>,
+      member_candidate<T, !std::is_member_pointer_v<Ptr>, noexc, varg, std::remove_pointer_t<Class> &, Args...>,
+      member_candidate<T, !std::is_member_pointer_v<Ptr>, noexc, varg, std::remove_pointer_t<Class> &&, Args...>> {
   };
 
-  template<class Acc>
-  struct accessor_object;
-
-  template<static_string S, class A, class ...Args>
-  struct accessor_object<accessor_t<S, A, Args...>> {
-    using type = A;
+  // C++23: an explicit object member function that takes its object by value (this Class self).
+  // It is there for an lvalue, which is copied, and for an rvalue, which is moved.
+  template<auto T, class Ptr, class Res, class Class, bool noexc, bool varg, class ...Args>
+    requires(std::is_class_v<Class> && !std::is_member_object_pointer_v<Ptr>)
+  struct member_candidates<overload_entry<T, void, memptr<Ptr, Res, Class, noexc, varg, Args...>>> : overload_set<
+      member_candidate<T, false, noexc, varg, const Class &, Args...>,
+      member_candidate<T, false, noexc, varg, Class &&, Args...>> {
   };
 
-  // the class an accessor is registered for
-  template<class Acc>
-  using owner_of = object_class<typename accessor_object<Acc>::type>;
+  // A data member is there for its object, const or not, lvalue or rvalue, and for a pointer to it
+  template<auto T, class Ptr, class Res, class Class>
+    requires(std::is_class_v<Class> && std::is_member_object_pointer_v<Ptr>)
+  struct member_candidates<overload_entry<T, void, memptr<Ptr, Res, Class, true, false>>> {
+    template<class Object>
+      requires(std::is_same_v<object_class<Object>, Class>)
+    constexpr auto operator()(Object &&object) const noexcept
+      -> decltype(std::invoke(memptr{+T}.ptr, std::forward<Object>(object)))
+    {
+      return std::invoke(memptr{+T}.ptr, std::forward<Object>(object));
+    }
+  };
 
   // Owner has the name, and hides it in every other base class of D that has it too
-  template<class D, class Owner, class ...Accs>
+  template<class D, class Owner, class ...Entries>
   constexpr inline bool is_owner = std::is_base_of_v<Owner, D> &&
-      ((!std::is_base_of_v<owner_of<Accs>, D> || std::is_base_of_v<owner_of<Accs>, Owner>) && ...);
+      ((!std::is_base_of_v<entry_owner<Entries>, D> || std::is_base_of_v<entry_owner<Entries>, Owner>) && ...);
 
   // The class where the compiler finds the name, looking from D: D itself, or a base class of it.
   // void if the name is not there, or it is in more than one base class.
-  template<class D, class List, class ...Accs>
+  template<class D, class List, class ...Entries>
   struct overload_owner : std::type_identity<void> {
   };
 
-  template<class D, class ...All, class Acc, class ...Accs>
-  struct overload_owner<D, overload_list<All...>, Acc, Accs...> : std::conditional_t<
-      is_owner<D, owner_of<Acc>, All...>,
-      std::type_identity<owner_of<Acc>>,
-      overload_owner<D, overload_list<All...>, Accs...>> {
+  template<class D, class ...All, class Entry, class ...Entries>
+  struct overload_owner<D, overload_list<All...>, Entry, Entries...> : std::conditional_t<
+      is_owner<D, entry_owner<Entry>, All...>,
+      std::type_identity<entry_owner<Entry>>,
+      overload_owner<D, overload_list<All...>, Entries...>> {
   };
 
-  // the name is in a base class of the object
-  template<static_string S, class Owner, class Object, class ...Accs>
-  struct member_target : via_base<S, Owner> {
-  };
-
-  // the name is nowhere
-  template<static_string S, class Object, class ...Accs>
-  struct member_target<S, void, Object, Accs...> {
-  };
-
-  // the name is in the class of the object: every overload of that class is a candidate
-  template<static_string S, class Owner, class ...Accs>
-  struct member_target<S, Owner, Owner, Accs...> : overload_set<
-      std::conditional_t<std::is_same_v<Owner, owner_of<Accs>>, member_candidates<Accs>, no_candidate<Accs>>...> {
-  };
-
-  template<class Key, class List, class First>
+  // A member is looked up the way the compiler would do it. The name is found in the class of the
+  // object, or in a base class of it, which may be a private one: the object is seen as that class.
+  // The overloads of the name there are the candidates, so the arguments may need a conversion to
+  // get to the parameters, and a const member function is there for an object that is not const.
+  template<class List, class First, class Kind, class Parameters>
   struct member_overloads;
 
-  template<static_string S, class ...Accs, class First>
-  struct member_overloads<accessor_t<S>, overload_list<Accs...>, First> : member_target<S,
-      typename overload_owner<object_class<First>, overload_list<Accs...>, Accs...>::type,
-      object_class<First>, Accs...> {
+  template<class ...Entries, class First, class Kind, class Parameters>
+  struct member_overloads<overload_list<Entries...>, First, Kind, Parameters> {
+    using owner = typename overload_owner<object_class<First>, overload_list<Entries...>, Entries...>::type;
+    using set = overload_set<std::conditional_t<
+        std::is_same_v<owner, entry_owner<Entries>> &&
+        Kind::template fits<Entries> && Parameters::template fits<Entries>,
+        member_candidates<Entries>, no_candidate<Entries>>...>;
+
+    template<class Object, class ...Ts>
+    constexpr auto operator()(Object &&object, Ts &&... ts) const
+      noexcept(noexcept(set{}(as_base<owner>(std::forward<Object>(object)), std::forward<Ts>(ts)...)))
+      -> decltype(set{}(as_base<owner>(std::forward<Object>(object)), std::forward<Ts>(ts)...))
+    {
+      return set{}(as_base<owner>(std::forward<Object>(object)), std::forward<Ts>(ts)...);
+    }
   };
 
-  template<class Key, class First, class ...Ts>
-  struct member_lookup : member_overloads<Key, overloads<Key, lookup<First, Ts...>>, First> {
+  // Accessor is the accessor without the vararg: that is in Kind
+  template<class Kind, class Accessor, class ...Ts>
+  struct member_lookup;
+
+  // accessor<"name">(first, ts...)
+  template<class Kind, static_string S, class First, class ...Ts>
+  struct member_lookup<Kind, accessor_t<S>, First, Ts...> : member_overloads<
+      overloads<accessor_t<S>, lookup<Kind, accessor_t<S>, First, Ts...>>, First, Kind, any_parameters> {
   };
 
-  // A registered static function as an ordinary function, for the overload resolution of the compiler.
-  template<class Acc, bool vararg = decltype(freeptr{get(Acc{})})::has_vararg>
+  // accessor<"name", A, Args...>(a, ts...)
+  template<class Kind, static_string S, class A, class ...Args, class ...Ts>
+  struct member_lookup<Kind, accessor_t<S, A, Args...>, Ts...> : member_overloads<
+      overloads<accessor_t<S>, lookup<Kind, accessor_t<S, A, Args...>, Ts...>>, A, Kind, parameters<Args...>> {
+  };
+
+  // A registered static function as an ordinary function, for the overload resolution of the compiler
+  template<auto T, bool noexc, bool varg, class ...Args>
   struct static_candidate;
 
-  template<static_string S, class Base, class ...Args>
-  struct static_candidate<accessor_t<S, Base, Args...>, false> {
-    constexpr auto operator()(Args ...args) const
-      noexcept(decltype(freeptr{get(accessor_t<S, Base, Args...>{})})::is_noexcept)
-      -> decltype(std::invoke(get(accessor_t<S, Base, Args...>{}), std::forward<Args>(args)...))
-    {
-      return std::invoke(get(accessor_t<S, Base, Args...>{}), std::forward<Args>(args)...);
+  template<auto T, bool noexc, class ...Args>
+  struct static_candidate<T, noexc, false, Args...> {
+    constexpr decltype(auto) operator()(Args ...args) const noexcept(noexc) {
+      return std::invoke(freeptr{+T}.ptr, std::forward<Args>(args)...);
     }
   };
 
-  template<static_string S, class Base, class ...Args>
-  struct static_candidate<accessor_t<S, Base, Args...>, true> {
+  template<auto T, bool noexc, class ...Args>
+  struct static_candidate<T, noexc, true, Args...> {
     template<class ...Va>
-    constexpr auto operator()(Args ...args, Va &&... va) const
-      noexcept(decltype(freeptr{get(accessor_t<S, Base, Args...>{})})::is_noexcept)
-      -> decltype(std::invoke(get(accessor_t<S, Base, Args...>{}), std::forward<Args>(args)...,
-                              std::forward<Va>(va)...))
-    {
-      return std::invoke(get(accessor_t<S, Base, Args...>{}), std::forward<Args>(args)..., std::forward<Va>(va)...);
+    constexpr decltype(auto) operator()(Args ...args, Va &&... va) const noexcept(noexc) {
+      return std::invoke(freeptr{+T}.ptr, std::forward<Args>(args)..., std::forward<Va>(va)...);
     }
   };
 
-  // a static variable is registered too, but there is nothing to call on it
-  template<class Acc>
-  using static_candidates = std::conditional_t<
-      std::is_function_v<std::remove_pointer_t<decltype(get(Acc{}))>>, static_candidate<Acc>, no_candidate<Acc>>;
+  // a static variable: the accessor without an argument is the variable
+  template<auto T>
+  struct static_variable {
+    constexpr decltype(auto) operator()() const noexcept {
+      return *freeptr{+T}.ptr;
+    }
+  };
 
-  template<class Key, class List>
+  // a private type: there is nothing to call, the result is for a decltype (see type_accessor)
+  template<class T>
+  struct type_candidate {
+    T *operator()() const noexcept;
+  };
+
+  template<class Entry>
+  struct static_candidates;
+
+  template<auto T, class Base, class Ptr, class Res, bool noexc, bool varg, class ...Args>
+    requires(std::is_function_v<std::remove_pointer_t<Ptr>>)
+  struct static_candidates<overload_entry<T, Base, freeptr<Ptr, Res, noexc, varg, Args...>>> :
+      static_candidate<T, noexc, varg, Args...> {
+  };
+
+  template<auto T, class Base, class Ptr, class Res>
+    requires(!std::is_function_v<std::remove_pointer_t<Ptr>>)
+  struct static_candidates<overload_entry<T, Base, freeptr<Ptr, Res>>> : static_variable<T> {
+  };
+
+  template<class T>
+  struct static_candidates<type_entry<T>> : type_candidate<T> {
+  };
+
+  template<class List, class Kind, class Parameters>
   struct static_overloads;
 
-  template<class Key, class ...Accs>
-  struct static_overloads<Key, overload_list<Accs...>> : overload_set<static_candidates<Accs>...> {
+  template<class ...Entries, class Kind, class Parameters>
+  struct static_overloads<overload_list<Entries...>, Kind, Parameters> : overload_set<std::conditional_t<
+      Kind::template fits<Entries> && Parameters::template fits<Entries>,
+      static_candidates<Entries>, no_candidate<Entries>>...> {
   };
 
-  template<class Key, class ...Ts>
-  struct static_lookup : static_overloads<Key, overloads<Key, lookup<Ts...>>> {
+  template<class Kind, class Accessor, class ...Ts>
+  struct static_lookup;
+
+  // accessor<"name", Class>(ts...)
+  template<class Kind, static_string S, class Base, class ...Ts>
+  struct static_lookup<Kind, accessor_t<S, Base>, Ts...> : static_overloads<
+      overloads<accessor_t<S, Base>, lookup<Kind, accessor_t<S, Base>, Ts...>>, Kind, any_parameters> {
+  };
+
+  // accessor<"name", Class, Arg, Args...>(ts...)
+  template<class Kind, static_string S, class Base, class Arg, class ...Args, class ...Ts>
+  struct static_lookup<Kind, accessor_t<S, Base, Arg, Args...>, Ts...> : static_overloads<
+      overloads<accessor_t<S, Base>, lookup<Kind, accessor_t<S, Base, Arg, Args...>, Ts...>>,
+      Kind, parameters<Arg, Args...>> {
+  };
+
+  // The three shapes of an accessor. Each of them is there twice: for every overload of the name,
+  // and with vararg after the name for the C variadic ones only.
+
+  // accessor<"name">(object, arguments...): a member of the object
+  template<class Kind, static_string S>
+  struct member_accessor {
+    template<class First, class ...Ts>
+      requires requires {
+        member_lookup<Kind, accessor_t<S>, First, Ts...>{}(std::declval<First>(), std::declval<Ts>()...);
+      }
+    constexpr decltype(auto) operator()(First &&f, Ts &&... ts) const
+      noexcept(noexcept(
+        member_lookup<Kind, accessor_t<S>, First, Ts...>{}(std::declval<First>(), std::declval<Ts>()...)))
+    {
+      return member_lookup<Kind, accessor_t<S>, First, Ts...>{}(std::forward<First>(f), std::forward<Ts>(ts)...);
+    }
+  };
+
+  // accessor<"name", A &, Args...>(object, arguments...): the object and the parameters of the member
+  // are spelled out, to pick an overload by hand. A is a reference or a pointer to the object.
+  template<class Kind, static_string S, class A, class ...Args>
+  struct spelled_member_accessor {
+    template<class ...Ts>
+      requires requires {
+        member_lookup<Kind, accessor_t<S, A, Args...>, Ts...>{}(std::declval<A>(), std::declval<Ts>()...);
+      }
+    constexpr decltype(auto) operator()(A f, Ts &&... ts) const
+      noexcept(noexcept(
+        member_lookup<Kind, accessor_t<S, A, Args...>, Ts...>{}(std::declval<A>(), std::declval<Ts>()...)))
+    {
+      return member_lookup<Kind, accessor_t<S, A, Args...>, Ts...>{}(std::forward<A>(f), std::forward<Ts>(ts)...);
+    }
+  };
+
+  // accessor<"name", Class>(arguments...): a static member of Class.
+  // accessor<"name", Class, Args...>(arguments...): with the parameters of the function spelled out.
+  template<class Kind, static_string S, class Base, class ...Args>
+  struct static_accessor {
+    template<class ...Ts>
+      requires requires { static_lookup<Kind, accessor_t<S, Base, Args...>, Ts...>{}(std::declval<Ts>()...); }
+    constexpr decltype(auto) operator()(Ts &&... ts) const
+      noexcept(noexcept(static_lookup<Kind, accessor_t<S, Base, Args...>, Ts...>{}(std::declval<Ts>()...)))
+    {
+      return static_lookup<Kind, accessor_t<S, Base, Args...>, Ts...>{}(std::forward<Ts>(ts)...);
+    }
+  };
+
+  template<static_string S>
+    requires(S != static_string{""})
+  struct accessor_t<S> : member_accessor<all_overloads, S> {
+    friend constexpr auto contain_type(accessor_t);
+    friend constexpr auto member_type(accessor_t);
+  };
+
+  template<static_string S, class A, class ...Args>
+    requires(S != static_string{""} && (std::is_reference_v<A> || std::is_pointer_v<A>))
+  struct accessor_t<S, A, Args...> : spelled_member_accessor<all_overloads, S, A, Args...> {
+  };
+
+  template<static_string S, class Base, class ...Args>
+    requires(S != static_string{""} && std::is_class_v<Base> && !std::is_same_v<Base, vararg>)
+  struct accessor_t<S, Base, Args...> : static_accessor<all_overloads, S, Base, Args...> {
+  };
+
+  // accessor<"name", vararg>, accessor<"name", vararg, A &, Args...>, accessor<"name", vararg, Class, Args...>
+  template<static_string S>
+    requires(S != static_string{""})
+  struct accessor_t<S, vararg> : member_accessor<variadic_overloads, S> {
+  };
+
+  template<static_string S, class A, class ...Args>
+    requires(S != static_string{""} && (std::is_reference_v<A> || std::is_pointer_v<A>))
+  struct accessor_t<S, vararg, A, Args...> : spelled_member_accessor<variadic_overloads, S, A, Args...> {
+  };
+
+  template<static_string S, class Base, class ...Args>
+    requires(S != static_string{""} && std::is_class_v<Base>)
+  struct accessor_t<S, vararg, Base, Args...> : static_accessor<variadic_overloads, S, Base, Args...> {
   };
 
 #if not defined(__clang__) and defined(__GNUC__)
@@ -776,73 +797,26 @@ MEM_PTR_GETTER_CV(&&,&&)
 #endif
 
 
-  // str is the name of the member, name is what its accessor is registered as: see overload_name
+  // access_impl puts an entry in the registry: under the name for the member of an object, under
+  // the name and the class for a static member. str is the name.
   template<auto T, class = void, class Type = decltype(T),
-            auto str = name_impl<decltype(T.ptr), T.ptr>(),
-            auto name = overload_name<Type::has_vararg>(static_string{str})
+            auto str = name_impl<decltype(T.ptr), T.ptr>()
             >
   struct access_impl;
 
-  template<auto T, class Ptr, class Res, class Class, bool noexc, bool varg, class ...Args,
-            auto str, auto name> requires(std::is_reference_v<Class>)
-  struct access_impl<T, void, memptr<Ptr, Res, Class, noexc, varg, Args...>, str, name> :
-      accessor_t<name, Class, Args...>,
-      overload_registers<accessor_t<name, Class, Args...>, accessor_t<str>, accessor_t<name>> {
-    friend constexpr auto get(accessor_t<name, Class, Args...>) { return memptr{+T}.ptr; }
+  template<auto T, class Type, auto str>
+  struct access_impl<T, void, Type, str> :
+      overload_register<accessor_t<str>, overload_entry<T, void, Type>> {
+    static_assert(static_string{str} != static_string{""},
+      "Cannot able to recognize the name. Please use the overloaded access");
   };
 
-  // What is registered for a pointer to the object is there for an lvalue and an rvalue of it too
-  template<auto T, auto name, class Class, class ...Args>
-  struct pointer_access : accessor_t<name, Class, Args...> {
-    using rptr = std::remove_pointer_t<Class>;
-
-    friend constexpr auto get(accessor_t<name, Class, Args...>) { return memptr{+T}.ptr; }
-
-    friend constexpr auto get(accessor_t<name, rptr &, Args...>) {
-      if constexpr (std::is_member_pointer_v<decltype(memptr{+T}.ptr)>)
-        return memptr{+T}.ptr;
-      else
-        return +[] (rptr &this_, Args &&... args) {
-          return std::invoke(memptr{+T}.ptr, std::addressof(this_), std::forward<Args>(args)...);
-        };
-    }
-
-    friend constexpr auto get(accessor_t<name, rptr &&, Args...>) {
-      if constexpr (std::is_member_pointer_v<decltype(memptr{+T}.ptr)>)
-        return memptr{+T}.ptr;
-      else
-        return +[] (rptr &&this_, Args &&... args) {
-          return std::invoke(memptr{+T}.ptr, std::addressof(this_), std::forward<Args>(args)...);
-        };
-    }
-  };
-
-  template<auto T, class Ptr, class Res, class Class, bool noexc, bool varg, class ...Args,
-            auto str, auto name> requires(std::is_pointer_v<Class>)
-  struct access_impl<T, void, memptr<Ptr, Res, Class, noexc, varg, Args...>, str, name> :
-      pointer_access<T, name, Class, Args...>,
-      overload_registers<accessor_t<name, Class, Args...>, accessor_t<str>, accessor_t<name>> {
-  };
-
-
-  // A data member has no overloads: one entry in the registry is enough to find its class
-  template<auto T, class Ptr, class Res, class Class,
-            auto str, auto name> requires(std::is_class_v<Class>)
-  struct access_impl<T, void, memptr<Ptr, Res, Class, true, false>, str, name> :
-      pointer_access<T, name, Class *>,
-      pointer_access<T, name, const Class *>,
-      pointer_access<T, name, volatile Class *>,
-      pointer_access<T, name, const volatile Class *>,
-      overload_register<accessor_t<str>, accessor_t<name, Class *>> {
-  };
-
-  template<auto T, class Base, class Ptr, class Res, bool noexc, bool varg, class ...Args,
-            auto str, auto name>
+  template<auto T, class Base, class Type, auto str>
     requires(!std::is_void_v<Base>)
-  struct access_impl<T, Base, freeptr<Ptr, Res, noexc, varg, Args...>, str, name> :
-      accessor_t<name, Base, Args...>,
-      overload_registers<accessor_t<name, Base, Args...>, accessor_t<str, Base>, accessor_t<name, Base>> {
-    friend constexpr auto get(accessor_t<name, Base, Args...>) { return freeptr{+T}.ptr; }
+  struct access_impl<T, Base, Type, str> :
+      overload_register<accessor_t<str, Base>, overload_entry<T, Base, Type>> {
+    static_assert(static_string{str} != static_string{""},
+      "Cannot able to recognize the name. Please use the overloaded access");
   };
 
   template<auto T, class = void, static_string = "">
@@ -1036,20 +1010,86 @@ MEM_PTR_GETTER_CV(&&,&&)
       unique_access<bit_field_of<const T, Get, Set>, S> {
   };
 
-  template<class T, class Base, static_string rename = "">
-  struct type_access
-      : accessor_t<rename, Base> {
-    friend constexpr auto get(accessor_t<rename, Base>) {
-      return static_cast<T *>(nullptr);
+#if defined(__cpp_impl_reflection)
+  // C++26 reflection. A member can be given by its reflection in place of its address:
+  //   template struct access<^^A::member>;
+  // A member that has no address, a bit field or a reference, is spliced. That is the language
+  // itself: it needs neither a macro nor a compiler that looks away, so it is the same on every
+  // compiler that has reflection. The name of such a member comes from the reflection too.
+  template<auto R>
+  concept reflection = std::same_as<decltype(R), std::meta::info>;
+
+  enum class reflected_kind { address, static_member, bit_field, reference };
+
+  consteval reflected_kind kind_of(std::meta::info r) {
+    if (std::meta::is_static_member(r))
+      return reflected_kind::static_member;
+    if (std::meta::is_nonstatic_data_member(r)) {
+      if (std::meta::is_bit_field(r))
+        return reflected_kind::bit_field;
+      if (std::meta::is_reference_type(std::meta::type_of(r)))
+        return reflected_kind::reference;
     }
+    return reflected_kind::address;
+  }
+
+  template<std::meta::info R>
+  using reflected_class = typename [:std::meta::parent_of(R):];
+
+  template<std::meta::info R>
+  using reflected_type = typename [:std::meta::type_of(R):];
+
+  template<std::meta::info R>
+  constexpr inline static_string<std::meta::identifier_of(R).size() + 1> reflected_name{std::meta::identifier_of(R)};
+
+  template<std::meta::info R>
+  constexpr inline static auto reflected_get = [] (const reflected_class<R> &object) noexcept { return object.[:R:]; };
+
+  // a const bit field has no setter: nullptr stands in for it
+  template<std::meta::info R, bool = std::is_const_v<reflected_type<R>>>
+  constexpr inline static auto reflected_set =
+      [] (reflected_class<R> &object, reflected_type<R> value) noexcept { object.[:R:] = value; };
+
+  template<std::meta::info R>
+  constexpr inline static auto reflected_set<R, true> = nullptr;
+
+  // The reference member of a const object is the same reference: T is the class, const or not
+  template<std::meta::info R, class T>
+  constexpr inline static auto reflected_reference =
+      [] (T *object) noexcept -> reflected_type<R> { return object->[:R:]; };
+
+  // a member that has an address: the same as if its address was given
+  template<auto R>
+    requires(reflection<R> && kind_of(R) == reflected_kind::address)
+  struct access<R> : access<&[:R:]> {
+  };
+
+  // a static member: the reflection knows its class
+  template<auto R>
+    requires(reflection<R> && kind_of(R) == reflected_kind::static_member)
+  struct access<R> : access<&[:R:], reflected_class<R>> {
+  };
+
+  template<auto R>
+    requires(reflection<R> && kind_of(R) == reflected_kind::bit_field)
+  struct access<R> : bit_field_access<reflected_class<R>, reflected_name<R>, reflected_get<R>, reflected_set<R>> {
+  };
+
+  template<auto R>
+    requires(reflection<R> && kind_of(R) == reflected_kind::reference)
+  struct access<R> :
+      unique_access<reflected_reference<R, reflected_class<R>>, reflected_name<R>>,
+      unique_access<reflected_reference<R, const reflected_class<R>>, reflected_name<R>> {
+  };
+#endif
+
+  // A private type is in the registry as a static member of its class
+  template<class T, class Base, static_string rename = "">
+  struct type_access : overload_register<accessor_t<rename, Base>, type_entry<T>> {
   };
 
   template<class T, class Base>
-  struct type_access<T, Base>
-      : accessor_t<type_name<T>(), Base> {
-    friend constexpr auto get(accessor_t<type_name<T>(), Base>) {
-      return static_cast<T *>(nullptr);
-    }
+  struct type_access<T, Base> : overload_register<accessor_t<type_name<T>(), Base>, type_entry<T>> {
   };
 
   template<static_string S, class Base>
@@ -1143,51 +1183,55 @@ template struct ::access_private::bit_field_access<T, #member, \
 #define destructing_at(T) ::access_private::destruct_at_<T>
 
 // gcc does not check the access of what an explicit instantiation instantiates on the way. The body
-// that names the private member is a variable template of the place where the macro stands: its
-// name is made unique, and it is static, as another translation unit may get the same name.
-#define ACCESS_PRIVATE_CAT_(a, b) a ## b
-#define ACCESS_PRIVATE_CAT(a, b) ACCESS_PRIVATE_CAT_(a, b)
-
-#define ACCESS_PRIVATE_CALL_MEMBER(id, T, member, ...) \
-    template<class X, class ...Ts> \
-    constexpr static auto ACCESS_PRIVATE_CAT(access_private_call_, id) = [] (X* p, Ts...ts) \
-      noexcept(noexcept(p->member(std::forward<Ts>(ts)...))) -> decltype(auto) { \
-        return p->member(std::forward<Ts>(ts)...); \
-    };                                            \
-    template struct ::access_private::unique_access< \
-      ACCESS_PRIVATE_CAT(access_private_call_, id)<T __VA_OPT__(,) __VA_ARGS__>, #member>
-
-#define ACCESS_PRIVATE_CALL_STATIC(id, T, member, ...) \
-    template<class X, class ...Ts> \
-    constexpr static auto ACCESS_PRIVATE_CAT(access_private_call_, id) = [] (Ts...ts) \
-      noexcept(noexcept(X::member(std::forward<Ts>(ts)...))) -> decltype(auto) { \
-        return X::member(std::forward<Ts>(ts)...); \
-    };                                            \
-    template struct ::access_private::unique_access< \
-      ACCESS_PRIVATE_CAT(access_private_call_, id)<T __VA_OPT__(,) __VA_ARGS__>, #member, T>
-
-// A const bit field has no setter: nullptr stands in for it.
-#define ACCESS_PRIVATE_BIT_FIELD(id, T, member) \
-    template<class X> \
-    constexpr static auto ACCESS_PRIVATE_CAT(access_private_get_, id) = [] (const X& p) noexcept { return p.member; }; \
-    template<class X, bool = std::is_const_v<decltype(X::member)>> \
-    constexpr static auto ACCESS_PRIVATE_CAT(access_private_set_, id) = \
-      [] (X& p, decltype(X::member) v) noexcept { p.member = v; }; \
-    template<class X> \
-    constexpr static auto ACCESS_PRIVATE_CAT(access_private_set_, id)<X, true> = nullptr; \
-    template struct ::access_private::bit_field_access<T, #member, \
-      ACCESS_PRIVATE_CAT(access_private_get_, id)<T>, ACCESS_PRIVATE_CAT(access_private_set_, id)<T>>
-
+// that names the private member is in a specialization of a class template, which is declared where
+// the macro stands. The class, the name of the member and the parameters are its arguments: they
+// make it one of a kind, and the same one in every translation unit.
 #define call_member_function_with(T, member, ...) \
-    ACCESS_PRIVATE_CALL_MEMBER(__COUNTER__, T, member __VA_OPT__(,) __VA_ARGS__)
+    template<class, ::access_private::static_string, class, class, class ...> \
+    struct access_private_call_member_; \
+    template<class X, class ...Ts> \
+    struct access_private_call_member_<T, #member, ::access_private::overload_list<__VA_ARGS__>, X, Ts...> { \
+      constexpr static auto call = [] (X* p, Ts...ts) \
+        noexcept(noexcept(p->member(std::forward<Ts>(ts)...))) -> decltype(auto) { \
+          return p->member(std::forward<Ts>(ts)...); \
+      }; \
+    }; \
+    template struct ::access_private::unique_access<access_private_call_member_< \
+      T, #member, ::access_private::overload_list<__VA_ARGS__>, T __VA_OPT__(,) __VA_ARGS__>::call, #member>
 
 #define call_static_function_with(T, member, ...) \
-    ACCESS_PRIVATE_CALL_STATIC(__COUNTER__, T, member __VA_OPT__(,) __VA_ARGS__)
+    template<class, ::access_private::static_string, class, class, class ...> \
+    struct access_private_call_static_; \
+    template<class X, class ...Ts> \
+    struct access_private_call_static_<T, #member, ::access_private::overload_list<__VA_ARGS__>, X, Ts...> { \
+      constexpr static auto call = [] (Ts...ts) \
+        noexcept(noexcept(X::member(std::forward<Ts>(ts)...))) -> decltype(auto) { \
+          return X::member(std::forward<Ts>(ts)...); \
+      }; \
+    }; \
+    template struct ::access_private::unique_access<access_private_call_static_< \
+      T, #member, ::access_private::overload_list<__VA_ARGS__>, T __VA_OPT__(,) __VA_ARGS__>::call, #member, T>
 
 #define lambda_member_accessor(LType, Member) \
    template struct ::access_private::unique_access<&LType::__ ## Member, #Member>
 
-#define bit_field_accessor(T, member) ACCESS_PRIVATE_BIT_FIELD(__COUNTER__, T, member)
+// The last argument says whether the bit field is const: that one has no setter, nullptr stands in for it.
+#define bit_field_accessor(T, member) \
+    template<class, ::access_private::static_string, class, bool> \
+    struct access_private_bit_field_; \
+    template<class X> \
+    struct access_private_bit_field_<T, #member, X, false> { \
+      constexpr static auto get = [] (const X& p) noexcept { return p.member; }; \
+      constexpr static auto set = [] (X& p, decltype(X::member) v) noexcept { p.member = v; }; \
+    }; \
+    template<class X> \
+    struct access_private_bit_field_<T, #member, X, true> { \
+      constexpr static auto get = [] (const X& p) noexcept { return p.member; }; \
+      constexpr static std::nullptr_t set = nullptr; \
+    }; \
+    template struct ::access_private::bit_field_access<T, #member, \
+      access_private_bit_field_<T, #member, T, std::is_const_v<decltype(T::member)>>::get, \
+      access_private_bit_field_<T, #member, T, std::is_const_v<decltype(T::member)>>::set>
 
 #else
 #define constructor(T, ...) [] { static_assert(false, "Private constructor access is not supported in visual studio. Please upvote https://tinyurl.com/msvcconstructor"); }
@@ -1202,6 +1246,12 @@ template struct ::access_private::bit_field_access<T, #member, \
 #define bit_field_accessor(T, member) \
     static_assert(false, "Bit field access is not supported in visual studio. Please upvote https://tinyurl.com/msvcconstructor")
 
+#endif
+
+// C++26: with reflection the bit field needs nothing of the above, on any compiler
+#if defined(__cpp_impl_reflection)
+#undef bit_field_accessor
+#define bit_field_accessor(T, member) template struct ::access_private::access<^^T::member>
 #endif
 
 // On every compiler: the C-style cast in it is allowed to convert to a private base class

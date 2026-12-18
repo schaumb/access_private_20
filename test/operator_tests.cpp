@@ -1,5 +1,6 @@
 // Overloaded operator() and operator[], with what C++23 added to them:
 // static operator(), static operator[] and operator[] with any number of parameters.
+// And the other new kind of member function of C++23: the one with an explicit object parameter.
 #include "../include/access_private.hpp"
 #include "../include/overload.hpp"
 
@@ -156,7 +157,9 @@ void test_variadic_operator() {
   Variadic v;
   ASSERT(accessor<"()">(v, 2) == -1);
   ASSERT(accessor<"()">(v, 2, 10, 20) == 30);
-  ASSERT(accessor<"()...">(v, 0) == 0);
+  ASSERT(accessor<"()">(v, 0) == -1);
+  ASSERT((accessor<"()", access_private::vararg>(v, 0) == 0));
+  ASSERT((accessor<"()", access_private::vararg>(v, 2, 10, 20) == 30));
 }
 
 // ---------------------------------------------------------------------------
@@ -282,6 +285,72 @@ void test_static_subscript_operator() {
 void test_static_subscript_operator() {}
 #endif
 
+// ---------------------------------------------------------------------------
+// C++23: member functions with an explicit object parameter ("deducing this")
+// ---------------------------------------------------------------------------
+
+// gcc 14, clang 18 and visual studio 2022 17.2 have it; the last one has no feature test macro for it
+#if CPP23 && (defined(__cpp_explicit_this_parameter) || (defined(_MSC_VER) && _MSC_VER >= 1932))
+class Explicit {
+  int v = 7;
+  int get(this const Explicit &self) { return self.v; }
+  int add(this Explicit &self, int x) { return self.v += x; }
+  int moved(this Explicit &&self) noexcept { return self.v; }
+  // the object by value: copied from an lvalue, moved from an rvalue
+  int take(this Explicit self, int x) noexcept { return self.v + x; }
+  template<class Self> int deduced(this Self &&self, int x) { return self.v + x; }
+  int operator()(this const Explicit &self, int x) { return self.v * x; }
+
+public:
+  Explicit() = default;
+};
+
+class ExplicitChild : Explicit {};
+
+namespace access_private {
+#if defined(__clang__)
+  // clang cannot have the address of such a function as a template argument ("must explicitly
+  // qualify name of member function when taking its address"), so there the macro is the way
+  call_member_function_with(Explicit, get);
+  call_member_function_with(Explicit, add, int);
+  call_member_function_with(Explicit, take, int);
+#else
+  template struct access<&Explicit::get>;
+  template struct access<&Explicit::add>;
+  template struct access<&Explicit::moved>;
+  template struct access<&Explicit::take>;
+  template struct access<&Explicit::deduced<Explicit &>>;
+  template struct access<&Explicit::operator()>;
+#endif
+}
+
+void test_explicit_object_parameter() {
+  Explicit e;
+  ASSERT(accessor<"get">(e) == 7);
+  ASSERT(accessor<"add">(e, 1) == 8);
+  ASSERT(accessor<"take">(e, 1) == 9);
+#if not defined(__clang__)
+  const Explicit ce;
+  ASSERT(accessor<"get">(ce) == 7);
+  ASSERT(accessor<"moved">(Explicit{}) == 7);
+  static_assert(noexcept(accessor<"moved">(Explicit{})));
+  ASSERT(accessor<"take">(ce, 1) == 8);
+  ASSERT(accessor<"take">(Explicit{}, 'a') == 7 + 'a');
+  static_assert(noexcept(accessor<"take">(e, 1)));
+  ASSERT(accessor<"deduced">(e, 1) == 9);
+  ASSERT(accessor<"()">(e, 2) == 16);
+
+  // behind a private base class
+  ExplicitChild child;
+  ASSERT(accessor<"get">(child) == 7);
+  ASSERT(accessor<"add">(child, 1) == 8);
+#endif
+  printf("explicit object parameter: tested\n");
+}
+#else
+void test_explicit_object_parameter() {}
+#endif
+
 int main() {
   test_overloaded_operators();
   test_variadic_operator();
@@ -289,6 +358,7 @@ int main() {
   test_subscript_with_more_parameters();
   test_static_call_operator();
   test_static_subscript_operator();
+  test_explicit_object_parameter();
   printf("OK\n");
   return 0;
 }

@@ -34,6 +34,7 @@
 #endif
 
 using access_private::accessor;
+using access_private::vararg;
 
 // ---------------------------------------------------------------------------
 // #13 Not working for Bit Field member
@@ -174,22 +175,29 @@ void test_vararg_overload() {
   ASSERT(accessor<"f">(v, 2) == -1);
   // only the variadic one takes more
   ASSERT(accessor<"f">(v, 2, 10, 20) == 30);
-  // "..." after the name is the variadic one by name
-  ASSERT(accessor<"f...">(v, 0) == 0);
-  ASSERT(accessor<"f...">(v, 3, 1, 2, 3) == 6);
+  // vararg after the name is the variadic one by hand: f(0) is f(int) without it
+  ASSERT(accessor<"f">(v, 0) == -1);
+  ASSERT((accessor<"f", vararg>(v, 0) == 0));
+  ASSERT((accessor<"f", vararg>(v, 3, 1, 2, 3) == 6));
+  ASSERT((accessor<"f", vararg>(&v, 1, 5) == 5));
+  static_assert(noexcept(accessor<"only", vararg>(v, 0)));
+  // the object and the parameters may follow it, as they do without it
+  ASSERT((accessor<"f", vararg, Variadic&, int>(v, 0) == 0));
+  ASSERT((accessor<"f", vararg, Variadic*, int>(&v, 2, 10, 20) == 30));
   ASSERT(accessor<"f">(&v, 1, 5) == 5);
 
   // with the parameters written out
   ASSERT((accessor<"f", Variadic&, int>(v, 2) == -1));
   ASSERT((accessor<"f", Variadic&, int>(v, 2, 10, 20) == 30));
-  ASSERT((accessor<"f...", Variadic&, int>(v, 2, 10, 20) == 30));
 
   ASSERT(accessor<"s", Variadic>(2) == -1);
   ASSERT(accessor<"s", Variadic>(2, 10, 20) == 30);
-  ASSERT(accessor<"s...", Variadic>(0) == 0);
+  ASSERT((accessor<"s", vararg, Variadic>(0) == 0));
+  ASSERT((accessor<"s", vararg, Variadic>(2, 10, 20) == 30));
+  ASSERT((accessor<"s", vararg, Variadic, int>(0) == 0));
   ASSERT((accessor<"s", Variadic, int>(2, 10, 20) == 30));
 
-  // a single variadic function needs neither the "..." nor the parameters
+  // a single variadic function needs neither the vararg nor the parameters
   ASSERT(accessor<"only">(v, 2, 3, 4) == 7);
   ASSERT(accessor<"only">(v, 0) == 0);
   static_assert(noexcept(accessor<"only">(v, 2, 3, 4)));
@@ -251,6 +259,13 @@ void test_implicit_arguments() {
   ASSERT(accessor<"pick">(c, 1L) == 1);
   ASSERT(accessor<"pick">(c, 1.5f) == 2);
   ASSERT(accessor<"pick">(c, "text") == 3);
+
+  // an overload by hand: the parameters are the ones of the function, the arguments are converted
+  ASSERT((accessor<"pick", Convert&, long>(c, 'a') == 1));
+  ASSERT((accessor<"pick", Convert&, double>(c, 1) == 2));
+  ASSERT((accessor<"pick", Convert*, const std::string &>(&c, "text") == 3));
+  // and so is the object: half is a const member function
+  ASSERT((accessor<"half", Convert&, double>(c, 3.0f) == 1.5));
 
   // the noexcept of the function is kept
   static_assert(noexcept(accessor<"quiet">(c, three)));

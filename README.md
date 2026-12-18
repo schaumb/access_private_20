@@ -77,11 +77,11 @@ void baz() {
 }
 ```
 The name is looked for in the class of the object first, and in its base classes after that, so a member of a derived class hides the member of the base class.
-The object and the parameters of the function can be written out to pick an overload by hand: `accessor<"m_f", const Base&, long>(base, 3)`.
+The object and the parameters of the function can be written out to pick an overload by hand: `accessor<"m_f", Base&, long>(base, 3)`.
 
 ## Variadic functions
 A function with an ellipsis is an overload like any other. For the same arguments the function without the ellipsis is called.
-`"..."` after the name is the variadic one by name:
+`vararg` after the name picks the variadic one by hand. Nothing else is needed, but the object and the parameters may follow it the same way as without it (`accessor<"f", vararg, V&, int>`, and `accessor<"s", vararg, Class>` for a static function):
 ```c++
 class V {
   int f(int) { return 1; }
@@ -96,7 +96,7 @@ void qux() {
   V v;
   access_private::accessor<"f">(v, 1);         // f(int)
   access_private::accessor<"f">(v, 1, 2, 3);   // f(int, ...)
-  access_private::accessor<"f...">(v, 1);      // f(int, ...)
+  access_private::accessor<"f", access_private::vararg>(v, 1);   // f(int, ...)
 }
 ```
 
@@ -135,6 +135,33 @@ void corge() {
 }
 ```
 
+## C++23
+The new kinds of member functions are members like any other:
+* a static `operator()` or `operator[]`, and `operator[]` with more parameters (see Operators)
+* a member function with an explicit object parameter: `template struct access_private::access<&A::f>;` for `int f(this const A& self)`. The object can be taken by value too (`this A self`).
+
+## C++26 reflection
+When the compiler has reflection (GCC 16: `-std=c++26 -freflection`), a member can be given by its reflection in place of its address:
+```c++
+class R {
+  unsigned char m_i : 1;
+  int& m_ref;
+  static int s_count;
+};
+
+template struct access_private::access<^^R::m_i>;      // bit field
+template struct access_private::access<^^R::m_ref>;    // reference member
+template struct access_private::access<^^R::s_count>;  // static member: the reflection knows the class
+
+void grault(R& r) {
+  access_private::accessor<"m_i">(r) = 1;
+  int& ref = access_private::accessor<"m_ref">(r);
+  int& count = access_private::accessor<"s_count", R>();
+}
+```
+A bit field and a reference member have no address, so there is no pointer to member to them. Reflection is the way of the language to reach them: it needs neither a macro nor a compiler that does not check the access, so it does not depend on the compiler. `bit_field_accessor` uses it when it is there.
+Only GCC 16 has reflection now, so this is tested there only. See [reflection_tests.cpp](test/reflection_tests.cpp).
+
 ## Macros
 `constructor`, `constructing_at`, `destructing_at`, `call_member_function_with`, `call_static_function_with`, `private_base`, `lambda_member_accessor` and `bit_field_accessor` can be used in the global namespace and in the `access_private` namespace.
 They cannot be used in any other namespace: they are explicit instantiations, and the language allows those only in a namespace that encloses the template.
@@ -149,10 +176,11 @@ References:
 
 # Limitations
 
-* We cannot access private reference members. (See this [issue](https://github.com/martong/access_private/issues/12).) On clang [this](https://tinyurl.com/clangexplicittemplate) could be solved.
-* On MSVC, we cannot call private constructors/destructors, we cannot access the default arguments of the private functions, and we cannot access private bit fields. (See this [issue](https://tinyurl.com/msvcconstructor).)
+* We cannot access private reference members without C++26 reflection. (See this [issue](https://github.com/martong/access_private/issues/12).) On clang [this](https://tinyurl.com/clangexplicittemplate) could be solved.
+* On MSVC, we cannot call private constructors/destructors, we cannot access the default arguments of the private functions, and we cannot access private bit fields. (See this [issue](https://tinyurl.com/msvcconstructor).) The bit fields need C++26 reflection there, which MSVC does not have yet.
+* On Clang, the address of a member function with an explicit object parameter (C++23) cannot be a template argument: Clang says "must explicitly qualify name of member function when taking its address" for any use of it. `call_member_function_with` works for such a function.
 * On GCC, `overload` and `vararg_overload` cannot pick between `f(int)` and `f(int, ...)`: the ellipsis is lost when GCC deduces from the overloaded name. Write the type out instead: `static_cast<int (V::*)(int, ...)>(&V::f)`.
-* On Clang, we cannot get lambda's captured variables, because of the implementation: the captured variables are unnamed implicit members.
+* On Clang, we cannot get lambda's captured variables, because of the implementation: the captured variables are unnamed implicit members. Reflection does not see the captured variables either.
 * We have a link-time error in case of only in-class declared `const static` variables if used as reference/pointer (or in debug build). That's because we'd take the address of that, and if that is not defined (i.e. the compiler does a compile-time insert of the const value), we'd have an undefined symbol. This can be workarounded with macro.
 * An accessor sees what is registered before its first use. An `access` that comes after a call does not change what the same call finds later in the translation unit.
 
@@ -171,11 +199,12 @@ I have done tests for the following compilers:
   * 13.2
 * MSVC 19.44 (Visual Studio 2022 17.14)
 
-Test code is compiled with -std=c++20.
+Test code is compiled with -std=c++20, and with -std=c++23 too (MSVC: /std:c++latest).
+The reflection is tested with GCC 16.2, -std=c++26 -freflection.
 
 # Notes
 There is a [C++ standard *issue*](https://www.open-std.org/jtc1/sc22/wg21/docs/cwg_active.html#2118) that says: 
 > Stateful metaprogramming via friend injection techniques should be ill-formed
 
-The `::access_private::accessor_t<...>` template class implements a friend function `get()`, which is used after the class definition.
+The library has one registry, and it is made this way. `::access_private::overload_slot<...>` declares a friend function `overload_at()`, which an `access<...>` defines later: that puts what the `access` gives access to at the end of the list of its name. An accessor reads the list, and the compiler does the overload resolution on it.
 I am not sure, however, if that issue has been ever fixed.
