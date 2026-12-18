@@ -12,6 +12,18 @@
     }                                                                          \
   while (0)
 
+// GCC before 13.2 does not take a static member function as a template argument the way the others do:
+// for that the call_static_function_with macro is used
+#if defined(__clang__) || defined(_MSC_VER)
+#define HAS_STATIC_MEMBER_FUNCTION 1
+#elif defined(__GNUC__)
+#if __GNUC__ > 13 || (__GNUC__ == 13 && __GNUC_MINOR__ >= 2)
+#define HAS_STATIC_MEMBER_FUNCTION 1
+#else
+#define HAS_STATIC_MEMBER_FUNCTION 0
+#endif
+#endif
+
 class A {
   int m_i = 3;
   int m_f(int p) { return 14 * p; }
@@ -138,14 +150,12 @@ void test_access_private_constexpr() {
 
 namespace access_private {
   template struct access<&A::m_f>;
-
-  // this will makes to work with lvalue int argument too
-  constexpr decltype(auto) call(accessor_t<"m_f">, A&, int);
 }
 
 void test_call_private_in_lvalue_expr() {
   A a;
   int p = 3;
+  // the argument is int &, the parameter is int: it is converted, as it is in a.m_f(p)
   auto res = access_private::accessor<"m_f">(a, p);
   ASSERT(res == 42);
 }
@@ -209,9 +219,7 @@ void test_access_private_static_constexpr() {
 }
 
 namespace access_private {
-// older GCC will not work the "expected" static function call
-// for this reason we need to use the call_static_function_with
-#if not defined(__clang__) and defined (__GNUC__)
+#if not HAS_STATIC_MEMBER_FUNCTION
   call_static_function_with(A, s_f, int);
 #else
   template struct access_private::access<&A::s_f, A>;
@@ -224,9 +232,7 @@ void test_call_private_static() {
 }
 
 namespace access_private {
-// older GCC will not work the "expected" static function call
-// for this reason we need to use the call_static_function_with
-#if not defined(__clang__) and defined (__GNUC__)
+#if not HAS_STATIC_MEMBER_FUNCTION
   call_static_function_with(A, s_cxf, int);
 #else
   template struct access<&A::s_cxf, A>;
@@ -287,9 +293,7 @@ void test_call_private_overloaded_constexpr() {
 }
 
 namespace access_private {
-// older GCC will not work the "expected" static function call
-// for this reason we need to use the call_static_function_with
-#if not defined(__clang__) and defined (__GNUC__)
+#if not HAS_STATIC_MEMBER_FUNCTION
   call_static_function_with(A3, s_f, char, int);
   call_static_function_with(A3, s_f, const char*, std::string);
 #else
@@ -306,9 +310,7 @@ void test_call_private_overloaded_static() {
 }
 
 namespace access_private {
-// older GCC will not work the "expected" static function call
-// for this reason we need to use the call_static_function_with
-#if not defined(__clang__) and defined (__GNUC__)
+#if not HAS_STATIC_MEMBER_FUNCTION
   call_static_function_with(A3, s_cxf, int);
   call_static_function_with(A3, s_cxf, float);
 #else

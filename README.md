@@ -45,8 +45,99 @@ void bar() {
 - You can invoke private member functions with the default arguments.
 - You can get private derived class addresses.
 - You can get lambda's captured variables.
+- You can read and write private bit fields.
 
-For DETAILED USAGE and EXAMPLES, please take a look at [test.cpp](https://github.com/schaumb/access_private/blob/master/test/test.cpp) and [new_tests.cpp](https://github.com/schaumb/access_private/blob/master/test/new_tests.cpp)!
+For DETAILED USAGE and EXAMPLES, please take a look at [test.cpp](https://github.com/schaumb/access_private/blob/master/test/test.cpp), [new_tests.cpp](https://github.com/schaumb/access_private/blob/master/test/new_tests.cpp), [issue_tests.cpp](test/issue_tests.cpp), [name_tests.cpp](test/name_tests.cpp) and [operator_tests.cpp](test/operator_tests.cpp)!
+
+## Operators
+The name of an operator is its symbol, on every compiler: `accessor<"+">(a, b)`, `accessor<"()">(f, 1)`, `accessor<"[]">(a, 0)`, `accessor<"->">(p)`.
+An overloaded operator is picked by the arguments, like any overloaded function.
+The operators of C++23 work too: `operator[]` with more parameters is `accessor<"[]">(grid, 1, 2)`, and a static `operator()` or `operator[]` is a static member, so its accessor has the class: `accessor<"()", Class>(1)`.
+
+## The call is like the real one
+The arguments do not have to be the exact types of the parameters, and the object does not have to be the class that has the member.
+`accessor<"name">(object, arguments...)` finds what `object.name(arguments...)` would find:
+```c++
+class Base {
+  int m_i = 3;
+  int m_f(long p) const { return 14 * p; }
+  int m_f(const std::string& s) const { return s.empty() ? 0 : 1; }
+};
+class Derived : Base {}; // private base class
+
+template struct access_private::access<&Base::m_i>;
+template struct access_private::access<access_private::overload<long>(&Base::m_f)>;
+template struct access_private::access<access_private::overload<const std::string&>(&Base::m_f)>;
+
+void baz() {
+  Derived d;
+  access_private::accessor<"m_i">(d) = 4;           // the member of the private base class
+  access_private::accessor<"m_f">(d, 3);            // int to long, object is not const
+  access_private::accessor<"m_f">(d, "text");       // a temporary std::string
+}
+```
+The name is looked for in the class of the object first, and in its base classes after that, so a member of a derived class hides the member of the base class.
+The object and the parameters of the function can be written out to pick an overload by hand: `accessor<"m_f", const Base&, long>(base, 3)`.
+
+## Variadic functions
+A function with an ellipsis is an overload like any other. For the same arguments the function without the ellipsis is called.
+`"..."` after the name is the variadic one by name:
+```c++
+class V {
+  int f(int) { return 1; }
+  int f(int, ...) { return 2; }
+};
+
+template struct access_private::access<static_cast<int (V::*)(int)>(&V::f)>;
+template struct access_private::access<static_cast<int (V::*)(int, ...)>(&V::f)>;
+// shorter on Clang and MSVC: overload<int>(&V::f) and vararg_overload<int>(&V::f)
+
+void qux() {
+  V v;
+  access_private::accessor<"f">(v, 1);         // f(int)
+  access_private::accessor<"f">(v, 1, 2, 3);   // f(int, ...)
+  access_private::accessor<"f...">(v, 1);      // f(int, ...)
+}
+```
+
+## Conversion operators
+A conversion operator is called by its type. There is no need for a name, which a template or a reference type would not have:
+```c++
+class W {
+  operator std::vector<int>() const;
+  operator int&();
+};
+
+template struct access_private::access<&W::operator std::vector<int>>;
+template struct access_private::access<&W::operator int&>;
+
+void quux() {
+  W w;
+  std::vector<int> v = access_private::conversion_accessor<std::vector<int>>(w);
+  int& i = access_private::conversion_accessor<int&>(w);
+}
+```
+When the type is an identifier, its name is an accessor too: `accessor<"A">(object)` calls `operator A`.
+
+## Bit fields
+There is no pointer to a bit field, so it needs a macro. The accessor returns an object that behaves like a reference to the bit field:
+```c++
+class F {
+  unsigned char m_i : 1;
+};
+
+bit_field_accessor(F, m_i);
+
+void corge() {
+  F f;
+  access_private::accessor<"m_i">(f) = 1;
+  unsigned char i = access_private::accessor<"m_i">(f);
+}
+```
+
+## Macros
+`constructor`, `constructing_at`, `destructing_at`, `call_member_function_with`, `call_static_function_with`, `private_base`, `lambda_member_accessor` and `bit_field_accessor` can be used in the global namespace and in the `access_private` namespace.
+They cannot be used in any other namespace: they are explicit instantiations, and the language allows those only in a namespace that encloses the template.
 
 # How does it work?
 The ISO C++ standard specifies that there is no access check in case of explicit
@@ -59,18 +150,26 @@ References:
 # Limitations
 
 * We cannot access private reference members. (See this [issue](https://github.com/martong/access_private/issues/12).) On clang [this](https://tinyurl.com/clangexplicittemplate) could be solved.
-* On MSVC, we cannot call private constructors/destructors, we cannot access the default arguments of the private functions, and we can get limited only the private base class address (is_pointer_interconvertible_base_of with reinterpret_cast). (See [issue 1](https://tinyurl.com/msvcconstructor) [issue 2](https://tinyurl.com/msvcbaseclass).)
-* On GCC, we can get limited only the private base class address (is_pointer_interconvertible_base_of with reinterpret_cast). (See this [issue](https://tinyurl.com/gccprivatebaseclass).)
+* On MSVC, we cannot call private constructors/destructors, we cannot access the default arguments of the private functions, and we cannot access private bit fields. (See this [issue](https://tinyurl.com/msvcconstructor).)
+* On GCC, `overload` and `vararg_overload` cannot pick between `f(int)` and `f(int, ...)`: the ellipsis is lost when GCC deduces from the overloaded name. Write the type out instead: `static_cast<int (V::*)(int, ...)>(&V::f)`.
 * On Clang, we cannot get lambda's captured variables, because of the implementation: the captured variables are unnamed implicit members.
 * We have a link-time error in case of only in-class declared `const static` variables if used as reference/pointer (or in debug build). That's because we'd take the address of that, and if that is not defined (i.e. the compiler does a compile-time insert of the const value), we'd have an undefined symbol. This can be workarounded with macro.
+* An accessor sees what is registered before its first use. An `access` that comes after a call does not change what the same call finds later in the translation unit.
+
+The private base class address is not a limitation anymore: it is a constant expression on every compiler.
+It is made by a C-style cast, the one cast that the language allows to convert to an inaccessible base class.
+That is the base class conversion without the access check, not a `reinterpret_cast`: it moves the pointer to the base class part of the object, also when the base class is not the first one or it is a virtual one.
 
 # Compilers
 I have done tests for the following compilers:
-* LLVM version 16
+* LLVM
+  * 21.1
+  * 19.1 as the compiler of Visual Studio (clang with the MSVC standard library)
 * GCC
+  * 16.2
+  * 15.2
   * 13.2
-  * 12.3
-* MSVC
+* MSVC 19.44 (Visual Studio 2022 17.14)
 
 Test code is compiled with -std=c++20.
 
