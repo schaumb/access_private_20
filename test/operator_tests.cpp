@@ -307,6 +307,17 @@ public:
 
 class ExplicitChild : Explicit {};
 
+// an object whose copy may throw, taken by value by a noexcept function
+class Fragile {
+  int v = 7;
+  int by_value(this Fragile self) noexcept { return self.v; }
+
+public:
+  Fragile() = default;
+  Fragile(const Fragile &other) noexcept(false) : v{other.v} {}
+  Fragile(Fragile &&) noexcept = default;
+};
+
 namespace access_private {
 #if defined(__clang__)
   // clang cannot have the address of such a function as a template argument ("must explicitly
@@ -314,11 +325,13 @@ namespace access_private {
   call_member_function_with(Explicit, get);
   call_member_function_with(Explicit, add, int);
   call_member_function_with(Explicit, take, int);
+  call_member_function_with(Fragile, by_value);
 #else
   template struct access<&Explicit::get>;
   template struct access<&Explicit::add>;
   template struct access<&Explicit::moved>;
   template struct access<&Explicit::take>;
+  template struct access<&Fragile::by_value>;
   template struct access<&Explicit::deduced<Explicit &>>;
   template struct access<&Explicit::operator()>;
 #endif
@@ -329,6 +342,12 @@ void test_explicit_object_parameter() {
   ASSERT(accessor<"get">(e) == 7);
   ASSERT(accessor<"add">(e, 1) == 8);
   ASSERT(accessor<"take">(e, 1) == 9);
+
+  // The object is copied into the function by the call, not by the function: that copy may throw,
+  // so the call is not noexcept, though the function is. The move of the object does not throw.
+  Fragile fragile;
+  ASSERT(accessor<"by_value">(fragile) == 7);
+  static_assert(!noexcept(accessor<"by_value">(fragile)));
 #if not defined(__clang__)
   const Explicit ce;
   ASSERT(accessor<"get">(ce) == 7);
@@ -337,6 +356,7 @@ void test_explicit_object_parameter() {
   ASSERT(accessor<"take">(ce, 1) == 8);
   ASSERT(accessor<"take">(Explicit{}, 'a') == 7 + 'a');
   static_assert(noexcept(accessor<"take">(e, 1)));
+  static_assert(noexcept(accessor<"by_value">(Fragile{})));
   ASSERT(accessor<"deduced">(e, 1) == 9);
   ASSERT(accessor<"()">(e, 2) == 16);
 

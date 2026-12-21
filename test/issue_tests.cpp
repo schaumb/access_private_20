@@ -33,6 +33,13 @@
 #define GCC 0
 #endif
 
+// GCC before 13.2 does not take a static member function as a template argument the way the others do
+#if not GCC || __GNUC__ > 13 || (__GNUC__ == 13 && __GNUC_MINOR__ >= 2)
+#define HAS_STATIC_MEMBER_FUNCTION 1
+#else
+#define HAS_STATIC_MEMBER_FUNCTION 0
+#endif
+
 using access_private::accessor;
 using access_private::vararg;
 
@@ -203,9 +210,72 @@ void test_vararg_overload() {
   static_assert(noexcept(accessor<"only">(v, 2, 3, 4)));
 }
 
+// f(int, double) next to f(int, ...): the ellipsis is the last choice of the compiler
+class Ranked {
+  int f(int, double) { return 1; }
+  int f(int, ...) { return 2; }
+  static int s(int, double) { return 1; }
+  static int s(int, ...) { return 2; }
+};
+
+// the same with public members: the accessor has to pick what the compiler picks
+struct PublicRanked {
+  int f(int, double) { return 1; }
+  int f(int, ...) { return 2; }
+  static int s(int, double) { return 1; }
+  static int s(int, ...) { return 2; }
+};
+
+namespace access_private {
+  template struct access<static_cast<int (Ranked::*)(int, double)>(&Ranked::f)>;
+  template struct access<static_cast<int (Ranked::*)(int, ...)>(&Ranked::f)>;
+#if HAS_STATIC_MEMBER_FUNCTION
+  template struct access<static_cast<int (*)(int, double)>(&Ranked::s), Ranked>;
+  template struct access<static_cast<int (*)(int, ...)>(&Ranked::s), Ranked>;
+#endif
+}
+
+void test_vararg_ranking() {
+  Ranked r;
+  PublicRanked p;
+
+  // int to double is a conversion to a parameter: that is better than the ellipsis
+  ASSERT(p.f(1, 1) == 1);
+  ASSERT(accessor<"f">(r, 1, 1) == 1);
+  ASSERT(accessor<"f">(r, 1, 1.5) == p.f(1, 1.5));
+  // nothing converts a string literal to double, and f(int, double) does not take one argument
+  ASSERT(accessor<"f">(r, 1, "text") == p.f(1, "text"));
+  ASSERT(accessor<"f">(r, 1) == p.f(1));
+  ASSERT(accessor<"f">(r, 1, 2, 3) == p.f(1, 2, 3));
+  // by hand it is the variadic one for any arguments
+  ASSERT((accessor<"f", vararg>(r, 1, 1) == 2));
+
+#if HAS_STATIC_MEMBER_FUNCTION
+  ASSERT(accessor<"s", Ranked>(1, 1) == PublicRanked::s(1, 1));
+  ASSERT(accessor<"s", Ranked>(1, 1.5) == PublicRanked::s(1, 1.5));
+  ASSERT(accessor<"s", Ranked>(1, "text") == PublicRanked::s(1, "text"));
+  ASSERT(accessor<"s", Ranked>(1) == PublicRanked::s(1));
+  ASSERT((accessor<"s", vararg, Ranked>(1, 1) == 2));
+#endif
+}
+
 // ---------------------------------------------------------------------------
 // #6 Handle not exact but implicit constructible arguments (without dev action)
 // ---------------------------------------------------------------------------
+
+// a parameter that can be copied, but not moved
+struct CopyOnly {
+  CopyOnly() = default;
+  CopyOnly(const CopyOnly &) = default;
+  CopyOnly(CopyOnly &&) = delete;
+};
+
+// a parameter whose copy may throw
+struct Thrower {
+  Thrower() = default;
+  Thrower(const Thrower &) noexcept(false) {}
+  Thrower(Thrower &&) noexcept = default;
+};
 
 class Convert {
   int twice(int x) { return 2 * x; }
@@ -217,6 +287,9 @@ class Convert {
   void quiet(long) noexcept {}
   void loud(long) {}
   int counted(int &x) { return ++x; }
+  int copied(CopyOnly) { return 1; }
+  void careful(Thrower) noexcept {}
+  static int static_copied(CopyOnly) { return 2; }
   static long sum(int a, long b) { return a + b; }
   static std::string cat(std::string a, const std::string &b) { return a + b; }
 };
@@ -231,7 +304,10 @@ namespace access_private {
   template struct access<&Convert::quiet>;
   template struct access<&Convert::loud>;
   template struct access<&Convert::counted>;
-#if not GCC || __GNUC__ > 13 || (__GNUC__ == 13 && __GNUC_MINOR__ >= 2)
+  template struct access<&Convert::copied>;
+  template struct access<&Convert::careful>;
+#if HAS_STATIC_MEMBER_FUNCTION
+  template struct access<&Convert::static_copied, Convert>;
   template struct access<&Convert::sum, Convert>;
   template struct access<&Convert::cat, Convert>;
 #else
@@ -278,6 +354,20 @@ void test_implicit_arguments() {
   ASSERT(accessor<"sum", Convert>(1, 2) == 3);
   ASSERT(accessor<"sum", Convert>(small, 'a') == 4 + 'a');
   ASSERT(accessor<"cat", Convert>("Hello", "World") == "HelloWorld");
+
+  // The arguments get to the function as the caller gave them: an lvalue is copied once, into the
+  // parameter. A CopyOnly cannot be moved, so one more copy on the way would not even compile.
+  CopyOnly copy_only;
+  ASSERT(accessor<"copied">(c, copy_only) == 1);
+#if HAS_STATIC_MEMBER_FUNCTION
+  ASSERT(accessor<"static_copied", Convert>(copy_only) == 2);
+#endif
+
+  // noexcept is the one of the whole call, with the making of the parameters: careful() is
+  // noexcept, but the copy of a Thrower into its parameter may throw, and its move does not
+  Thrower thrower;
+  static_assert(!noexcept(accessor<"careful">(c, thrower)));
+  static_assert(noexcept(accessor<"careful">(c, std::move(thrower))));
 }
 
 // ---------------------------------------------------------------------------
@@ -515,6 +605,7 @@ void test_macros_out_of_namespace() {
 int main() {
   test_bit_field();
   test_vararg_overload();
+  test_vararg_ranking();
   test_implicit_arguments();
   test_member_behind_base();
   test_variant_index();

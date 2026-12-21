@@ -505,34 +505,59 @@ MEM_PTR_GETTER_CV(&&,&&)
     void operator()(no_candidate) const = delete;
   };
 
-  // A registered member as an ordinary function, for the overload resolution of the compiler.
-  // Object is its object parameter, Args are the parameters the member is declared with.
-  // address: what is registered takes a pointer to the object, and this one takes the object.
-  template<auto T, bool address, bool noexc, bool varg, class Object, class ...Args>
-  struct member_candidate;
+  // The overload resolution of the compiler picks which registered member a call belongs to, and
+  // nothing more: the candidates below are declarations only. What they pick is called with the
+  // arguments of the caller, so the parameters of the member are made from those, as they are in a
+  // call of the member itself. Nothing is copied on the way, and what the call throws, or does not,
+  // is what the call of the member throws with these arguments.
+  // address: what is registered takes a pointer to the object, and the caller has the object.
+  // The pointer is a constant of its own: making it is not a part of the call, and of its noexcept.
+  template<auto T, bool address>
+  struct member_call;
 
-  template<auto T, bool address, bool noexc, class Object, class ...Args>
-  struct member_candidate<T, address, noexc, false, Object, Args...> {
-    constexpr decltype(auto) operator()(Object object, Args ...args) const noexcept(noexc) {
-      if constexpr (address)
-        return std::invoke(memptr{+T}.ptr, std::addressof(object), std::forward<Args>(args)...);
-      else
-        return std::invoke(memptr{+T}.ptr, std::forward<Object>(object), std::forward<Args>(args)...);
+  template<auto T>
+  struct member_call<T, false> {
+    constexpr static auto pointer = memptr{+T}.ptr;
+
+    template<class Object, class ...Ts>
+    constexpr static auto invoke(Object &&object, Ts &&... ts)
+      noexcept(noexcept(std::invoke(pointer, std::forward<Object>(object), std::forward<Ts>(ts)...)))
+      -> decltype(std::invoke(pointer, std::forward<Object>(object), std::forward<Ts>(ts)...))
+    {
+      return std::invoke(pointer, std::forward<Object>(object), std::forward<Ts>(ts)...);
     }
   };
 
-  // The C variadic one is a template: for the same arguments the compiler prefers f(int) to f(int, ...)
-  template<auto T, bool address, bool noexc, class Object, class ...Args>
-  struct member_candidate<T, address, noexc, true, Object, Args...> {
-    template<class ...Va>
-    constexpr decltype(auto) operator()(Object object, Args ...args, Va &&... va) const noexcept(noexc) {
-      if constexpr (address)
-        return std::invoke(memptr{+T}.ptr, std::addressof(object), std::forward<Args>(args)...,
-                           std::forward<Va>(va)...);
-      else
-        return std::invoke(memptr{+T}.ptr, std::forward<Object>(object), std::forward<Args>(args)...,
-                           std::forward<Va>(va)...);
+  template<auto T>
+  struct member_call<T, true> {
+    constexpr static auto pointer = memptr{+T}.ptr;
+
+    template<class Object, class ...Ts>
+    constexpr static auto invoke(Object &&object, Ts &&... ts)
+      noexcept(noexcept(std::invoke(pointer, std::addressof(object), std::forward<Ts>(ts)...)))
+      -> decltype(std::invoke(pointer, std::addressof(object), std::forward<Ts>(ts)...))
+    {
+      return std::invoke(pointer, std::addressof(object), std::forward<Ts>(ts)...);
     }
+  };
+
+  // A registered member as a function declaration, for the overload resolution of the compiler.
+  // Object is its object parameter, Args are the parameters the member is declared with.
+  template<auto T, bool address, bool varg, class Object, class ...Args>
+  struct member_candidate;
+
+  template<auto T, bool address, class Object, class ...Args>
+  struct member_candidate<T, address, false, Object, Args...> {
+    member_call<T, address> operator()(Object, Args...) const;
+  };
+
+  // The C variadic one has a real ellipsis: the compiler ranks what goes to it the way it does for
+  // f(int, ...), where any conversion to a parameter is better. It is a template too: when nothing
+  // else tells the two apart, the compiler prefers f(int) to f(int, ...).
+  template<auto T, bool address, class Object, class ...Args>
+  struct member_candidate<T, address, true, Object, Args...> {
+    template<int = 0>
+    member_call<T, address> operator()(Object, Args..., ...) const;
   };
 
   // the functions an entry is for the overload resolution
@@ -543,7 +568,7 @@ MEM_PTR_GETTER_CV(&&,&&)
   template<auto T, class Ptr, class Res, class Class, bool noexc, bool varg, class ...Args>
     requires(std::is_reference_v<Class>)
   struct member_candidates<overload_entry<T, void, memptr<Ptr, Res, Class, noexc, varg, Args...>>> :
-      member_candidate<T, false, noexc, varg, Class, Args...> {
+      member_candidate<T, false, varg, Class, Args...> {
   };
 
   // A member function without & or &&, or a function that takes a pointer to its object:
@@ -551,18 +576,17 @@ MEM_PTR_GETTER_CV(&&,&&)
   template<auto T, class Ptr, class Res, class Class, bool noexc, bool varg, class ...Args>
     requires(std::is_pointer_v<Class>)
   struct member_candidates<overload_entry<T, void, memptr<Ptr, Res, Class, noexc, varg, Args...>>> : overload_set<
-      member_candidate<T, false, noexc, varg, Class, Args...>,
-      member_candidate<T, !std::is_member_pointer_v<Ptr>, noexc, varg, std::remove_pointer_t<Class> &, Args...>,
-      member_candidate<T, !std::is_member_pointer_v<Ptr>, noexc, varg, std::remove_pointer_t<Class> &&, Args...>> {
+      member_candidate<T, false, varg, Class, Args...>,
+      member_candidate<T, !std::is_member_pointer_v<Ptr>, varg, std::remove_pointer_t<Class> &, Args...>,
+      member_candidate<T, !std::is_member_pointer_v<Ptr>, varg, std::remove_pointer_t<Class> &&, Args...>> {
   };
 
   // C++23: an explicit object member function that takes its object by value (this Class self).
-  // It is there for an lvalue, which is copied, and for an rvalue, which is moved.
+  // The object is copied or moved into it by the call, as any other argument that is taken by value.
   template<auto T, class Ptr, class Res, class Class, bool noexc, bool varg, class ...Args>
     requires(std::is_class_v<Class> && !std::is_member_object_pointer_v<Ptr>)
-  struct member_candidates<overload_entry<T, void, memptr<Ptr, Res, Class, noexc, varg, Args...>>> : overload_set<
-      member_candidate<T, false, noexc, varg, const Class &, Args...>,
-      member_candidate<T, false, noexc, varg, Class &&, Args...>> {
+  struct member_candidates<overload_entry<T, void, memptr<Ptr, Res, Class, noexc, varg, Args...>>> :
+      member_candidate<T, false, varg, Class, Args...> {
   };
 
   // A data member is there for its object, const or not, lvalue or rvalue, and for a pointer to it
@@ -571,11 +595,7 @@ MEM_PTR_GETTER_CV(&&,&&)
   struct member_candidates<overload_entry<T, void, memptr<Ptr, Res, Class, true, false>>> {
     template<class Object>
       requires(std::is_same_v<object_class<Object>, Class>)
-    constexpr auto operator()(Object &&object) const noexcept
-      -> decltype(std::invoke(memptr{+T}.ptr, std::forward<Object>(object)))
-    {
-      return std::invoke(memptr{+T}.ptr, std::forward<Object>(object));
-    }
+    member_call<T, false> operator()(Object &&) const;
   };
 
   // Owner has the name, and hides it in every other base class of D that has it too
@@ -611,12 +631,17 @@ MEM_PTR_GETTER_CV(&&,&&)
         Kind::template fits<Entries> && Parameters::template fits<Entries>,
         member_candidates<Entries>, no_candidate<Entries>>...>;
 
+    // what the compiler picks for these arguments: a member_call
+    template<class Object, class ...Ts>
+    using pick = decltype(set{}(as_base<owner>(std::declval<Object>()), std::declval<Ts>()...));
+
     template<class Object, class ...Ts>
     constexpr auto operator()(Object &&object, Ts &&... ts) const
-      noexcept(noexcept(set{}(as_base<owner>(std::forward<Object>(object)), std::forward<Ts>(ts)...)))
-      -> decltype(set{}(as_base<owner>(std::forward<Object>(object)), std::forward<Ts>(ts)...))
+      noexcept(noexcept(
+        pick<Object, Ts...>::invoke(as_base<owner>(std::forward<Object>(object)), std::forward<Ts>(ts)...)))
+      -> decltype(pick<Object, Ts...>::invoke(as_base<owner>(std::forward<Object>(object)), std::forward<Ts>(ts)...))
     {
-      return set{}(as_base<owner>(std::forward<Object>(object)), std::forward<Ts>(ts)...);
+      return pick<Object, Ts...>::invoke(as_base<owner>(std::forward<Object>(object)), std::forward<Ts>(ts)...);
     }
   };
 
@@ -636,37 +661,50 @@ MEM_PTR_GETTER_CV(&&,&&)
       overloads<accessor_t<S>, lookup<Kind, accessor_t<S, A, Args...>, Ts...>>, A, Kind, parameters<Args...>> {
   };
 
-  // A registered static function as an ordinary function, for the overload resolution of the compiler
-  template<auto T, bool noexc, bool varg, class ...Args>
-  struct static_candidate;
+  // The same for the static members: what the compiler picks, and how that is called
+  template<auto T>
+  struct static_call {
+    constexpr static auto pointer = freeptr{+T}.ptr;
 
-  template<auto T, bool noexc, class ...Args>
-  struct static_candidate<T, noexc, false, Args...> {
-    constexpr decltype(auto) operator()(Args ...args) const noexcept(noexc) {
-      return std::invoke(freeptr{+T}.ptr, std::forward<Args>(args)...);
-    }
-  };
-
-  template<auto T, bool noexc, class ...Args>
-  struct static_candidate<T, noexc, true, Args...> {
-    template<class ...Va>
-    constexpr decltype(auto) operator()(Args ...args, Va &&... va) const noexcept(noexc) {
-      return std::invoke(freeptr{+T}.ptr, std::forward<Args>(args)..., std::forward<Va>(va)...);
+    template<class ...Ts>
+    constexpr static auto invoke(Ts &&... ts)
+      noexcept(noexcept(std::invoke(pointer, std::forward<Ts>(ts)...)))
+      -> decltype(std::invoke(pointer, std::forward<Ts>(ts)...))
+    {
+      return std::invoke(pointer, std::forward<Ts>(ts)...);
     }
   };
 
   // a static variable: the accessor without an argument is the variable
   template<auto T>
-  struct static_variable {
-    constexpr decltype(auto) operator()() const noexcept {
-      return *freeptr{+T}.ptr;
+  struct variable_call {
+    constexpr static auto pointer = freeptr{+T}.ptr;
+
+    constexpr static decltype(auto) invoke() noexcept {
+      return *pointer;
     }
   };
 
   // a private type: there is nothing to call, the result is for a decltype (see type_accessor)
   template<class T>
-  struct type_candidate {
-    T *operator()() const noexcept;
+  struct type_call {
+    static T *invoke() noexcept;
+  };
+
+  // A registered static function as a function declaration, for the overload resolution of the compiler
+  template<auto T, bool varg, class ...Args>
+  struct static_candidate;
+
+  template<auto T, class ...Args>
+  struct static_candidate<T, false, Args...> {
+    static_call<T> operator()(Args...) const;
+  };
+
+  // the C variadic one: see member_candidate
+  template<auto T, class ...Args>
+  struct static_candidate<T, true, Args...> {
+    template<int = 0>
+    static_call<T> operator()(Args..., ...) const;
   };
 
   template<class Entry>
@@ -675,25 +713,40 @@ MEM_PTR_GETTER_CV(&&,&&)
   template<auto T, class Base, class Ptr, class Res, bool noexc, bool varg, class ...Args>
     requires(std::is_function_v<std::remove_pointer_t<Ptr>>)
   struct static_candidates<overload_entry<T, Base, freeptr<Ptr, Res, noexc, varg, Args...>>> :
-      static_candidate<T, noexc, varg, Args...> {
+      static_candidate<T, varg, Args...> {
   };
 
   template<auto T, class Base, class Ptr, class Res>
     requires(!std::is_function_v<std::remove_pointer_t<Ptr>>)
-  struct static_candidates<overload_entry<T, Base, freeptr<Ptr, Res>>> : static_variable<T> {
+  struct static_candidates<overload_entry<T, Base, freeptr<Ptr, Res>>> {
+    variable_call<T> operator()() const;
   };
 
   template<class T>
-  struct static_candidates<type_entry<T>> : type_candidate<T> {
+  struct static_candidates<type_entry<T>> {
+    type_call<T> operator()() const;
   };
 
   template<class List, class Kind, class Parameters>
   struct static_overloads;
 
   template<class ...Entries, class Kind, class Parameters>
-  struct static_overloads<overload_list<Entries...>, Kind, Parameters> : overload_set<std::conditional_t<
-      Kind::template fits<Entries> && Parameters::template fits<Entries>,
-      static_candidates<Entries>, no_candidate<Entries>>...> {
+  struct static_overloads<overload_list<Entries...>, Kind, Parameters> {
+    using set = overload_set<std::conditional_t<
+        Kind::template fits<Entries> && Parameters::template fits<Entries>,
+        static_candidates<Entries>, no_candidate<Entries>>...>;
+
+    // what the compiler picks for these arguments: a static_call, a variable_call or a type_call
+    template<class ...Ts>
+    using pick = decltype(set{}(std::declval<Ts>()...));
+
+    template<class ...Ts>
+    constexpr auto operator()(Ts &&... ts) const
+      noexcept(noexcept(pick<Ts...>::invoke(std::forward<Ts>(ts)...)))
+      -> decltype(pick<Ts...>::invoke(std::forward<Ts>(ts)...))
+    {
+      return pick<Ts...>::invoke(std::forward<Ts>(ts)...);
+    }
   };
 
   template<class Kind, class Accessor, class ...Ts>

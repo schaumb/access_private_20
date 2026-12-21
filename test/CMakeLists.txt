@@ -25,10 +25,15 @@ if (NOT CMAKE_VERSION VERSION_LESS 3.20)
   set_property(TARGET test5_cpp23 PROPERTY CXX_STANDARD 23)
 endif ()
 
-# C++26 reflection: gcc has it from version 16, behind a flag
-if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16
-    AND NOT CMAKE_VERSION VERSION_LESS 3.25)
+# C++26 reflection: gcc has it from version 16, behind a flag, and only in the C++26 mode
+if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16)
   add_executable(test6_reflection reflection_tests.cpp)
-  set_property(TARGET test6_reflection PROPERTY CXX_STANDARD 26)
-  target_compile_options(test6_reflection PRIVATE -freflection)
+  if (CMAKE_VERSION VERSION_LESS 3.30)
+    # CMake knows the flag of C++26 from 3.30: before that it would fall back to an older standard
+    target_compile_options(test6_reflection PRIVATE -std=c++26 -freflection)
+  else ()
+    set_property(TARGET test6_reflection PROPERTY CXX_STANDARD 26)
+    set_property(TARGET test6_reflection PROPERTY CXX_STANDARD_REQUIRED ON)
+    target_compile_options(test6_reflection PRIVATE -freflection)
+  endif ()
 endif ()
