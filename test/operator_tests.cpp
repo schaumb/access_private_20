@@ -221,7 +221,8 @@ void test_subscript_with_more_parameters() {
 void test_subscript_with_more_parameters() {}
 #endif
 
-#if CPP23 && defined(__cpp_static_call_operator)
+// a static operator is a static member function: the same holds for it as for any of those
+#if CPP23 && HAS_STATIC_MEMBER_FUNCTION && defined(__cpp_static_call_operator)
 class Static {
   static int operator()(int) { return 41; }
   static int operator()(int, int) noexcept { return 42; }
@@ -264,7 +265,8 @@ void test_static_call_operator() {
 void test_static_call_operator() {}
 #endif
 
-#if CPP23 && defined(__cpp_multidimensional_subscript) && __cpp_multidimensional_subscript >= 202211L
+#if CPP23 && HAS_STATIC_MEMBER_FUNCTION && defined(__cpp_multidimensional_subscript) && \
+    __cpp_multidimensional_subscript >= 202211L
 class StaticGrid {
   static int operator[](int) { return 61; }
   static int operator[](int, int) { return 62; }

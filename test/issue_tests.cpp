@@ -163,8 +163,10 @@ namespace access_private {
   // (the ellipsis is lost in the deduction), so the type has to be written out.
   template struct access<static_cast<int (Variadic::*)(int)>(&Variadic::f)>;
   template struct access<static_cast<int (Variadic::*)(int, ...)>(&Variadic::f)>;
+#if HAS_STATIC_MEMBER_FUNCTION
   template struct access<static_cast<int (*)(int)>(&Variadic::s), Variadic>;
   template struct access<static_cast<int (*)(int, ...)>(&Variadic::s), Variadic>;
+#endif
 #else
   template struct access<overload<int>(&Variadic::f)>;
   template struct access<vararg_overload<int>(&Variadic::f)>;
@@ -197,12 +199,14 @@ void test_vararg_overload() {
   ASSERT((accessor<"f", Variadic&, int>(v, 2) == -1));
   ASSERT((accessor<"f", Variadic&, int>(v, 2, 10, 20) == 30));
 
+#if HAS_STATIC_MEMBER_FUNCTION
   ASSERT(accessor<"s", Variadic>(2) == -1);
   ASSERT(accessor<"s", Variadic>(2, 10, 20) == 30);
   ASSERT((accessor<"s", vararg, Variadic>(0) == 0));
   ASSERT((accessor<"s", vararg, Variadic>(2, 10, 20) == 30));
   ASSERT((accessor<"s", vararg, Variadic, int>(0) == 0));
   ASSERT((accessor<"s", Variadic, int>(2, 10, 20) == 30));
+#endif
 
   // a single variadic function needs neither the vararg nor the parameters
   ASSERT(accessor<"only">(v, 2, 3, 4) == 7);
