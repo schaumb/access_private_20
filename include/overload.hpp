@@ -28,6 +28,12 @@ MEM_PTR_NOE_VAR(const volatile, REF_, REF_P_, __VA_ARGS__)
       return t;
     }
 
+    // without this one a noexcept static function is converted to the pointer above, and it is not noexcept anymore
+    template<class Res>
+    consteval auto operator()(Res (*t)(Ts...) noexcept) noexcept {
+      return t;
+    }
+
     MEM_PTR_CV(,)
     MEM_PTR_CV(&,&)
     MEM_PTR_CV(&&,&&)
@@ -42,6 +48,11 @@ MEM_PTR_NOE_VAR(const volatile, REF_, REF_P_, __VA_ARGS__)
   struct overload_t<false, true, Ts...> {
     template<class Res>
     consteval auto operator()(Res (*t)(Ts..., ...)) noexcept {
+      return t;
+    }
+
+    template<class Res>
+    consteval auto operator()(Res (*t)(Ts..., ...) noexcept) noexcept {
       return t;
     }
 
@@ -82,6 +93,9 @@ MEM_PTR_NOE_VAR(const volatile, REF_, REF_P_, __VA_ARGS__)
   constinit inline static overload_t<false, false, Ts...> overload{};
   template<class ...Ts>
   constinit inline static const overload_t<false, false, Ts...> const_overload{};
+  // the C variadic one: f(Ts..., ...)
+  template<class ...Ts>
+  constinit inline static overload_t<false, true, Ts...> vararg_overload{};
 
   template<acc c, class ...Ts>
   constinit inline static

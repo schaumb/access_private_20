@@ -174,9 +174,12 @@ namespace access_private {
   template struct access<&ops::operator[]>;
   template struct access<(&ops::operator->)>;
 
+  // a conversion operator is there by its type: conversion_accessor<A>
+  // and by the name of the type too, if that is an identifier: accessor<"A">
   template struct access<&ops::operator A>;
   template struct access<&ops::operator A, void, "conv_to_a">;
-  // template struct access<&ops::operator A&&>;
+  // A&& is not an identifier: conversion_accessor<A&&>
+  template struct access<&ops::operator A&&>;
   template struct access<&ops::operator A&&, void, "conv_to_a&&">;
 
   // access member variable
@@ -209,6 +212,13 @@ namespace access_private {
   template struct type_access<A::X, A, "MYX">;
   template struct access<&A::d>;
 
+
+// the Visual Studio compiler itself: clang says _MSC_VER too when it stands in for it
+#if defined(_MSC_VER) && !defined(__clang__)
+#define VISUAL_STUDIO 1
+#else
+#define VISUAL_STUDIO 0
+#endif
 
 #if defined(__clang__) || defined(_MSC_VER)
 #define HAS_STATIC_MEMBER_FUNCTION 1
@@ -244,7 +254,7 @@ namespace access_private {
   template struct access<&B::LAMBDA, B>;
   // template struct access<&B::maca, B>;
 
-#if not defined(_MSC_VER)
+#if not VISUAL_STUDIO
   // constructor
   template struct access<constructor(B), B>;
 
@@ -287,18 +297,15 @@ namespace access_private {
 
   using BaseType = type_accessor_at<"member">; // Base
   template struct access<private_base(Derived, BaseType)>;
-  // only works with private base enabled.
+  // the member of the private base class is found from Derived without the private_base too
   template struct access<&Derived::member, Derived>;
-
-  constexpr decltype(auto) call(accessor_t<"y", B>, int, float);
 }
 
-#ifndef _MSC_VER // no constructor at MSVC
+#if not VISUAL_STUDIO // no constructor at MSVC
 constinit B cxa{access_private::accessor<"construct", B>()};
 
-#ifdef __clang__ // constexpr base class conversion only works at clang
+// the base class conversion is constexpr on every compiler
 constinit A* cxtoB = access_private::accessor<"A">(&cxa);
-#endif
 #endif
 
 static_assert(
@@ -319,19 +326,19 @@ int main() {
 
   auto c1 = accessor<"x">(a, 1, 4.3f);
 
-  // accessor<"x">(a, 1, 4.3);
-  // not work because 2nd parameter must be match with function argument type (double != float)
-  // if you want to make it work, you need to define the exact parameters inside the access_private namespace:
-  // constexpr decltype(auto) call(accessor_t<"x">, A&, int, float);
-  // as caveat with this, you lose the noexcept specifier.
+  // the arguments do not have to be the types of the parameters: 'a' is converted to int,
+  // as it is in a.x('a', 4.3f)
+  auto c1b = accessor<"x">(a, 'a', 4.3f);
 
   auto vv = accessor<"x", A&, int, float>(a, 1, 4.3);
-  // or you can call with double if you specify the parameters at the accessor
+  // the parameters of the function may be written out too, to pick an overload by hand
   // (MSVC will generate warning here because of double->float implicit conversion.)
 
   accessor<"y">(a, 0.0);
 
   auto c2 = accessor<"y">(std::as_const(a), 1, 4.3f);
+  // a const member function is there for an object that is not const
+  auto c2b = accessor<"y">(a, 1, 4.3f);
 
   auto c3 = accessor<"z">(std::move(a), 1);
   auto c4 = accessor<"z">(std::as_const(a), 1);
@@ -342,13 +349,18 @@ int main() {
   using XT = type_accessor<"X", A>;
   using XT2 = type_accessor<"MYX", A>;
   static_assert(std::is_same_v<XT, XT2>);
+  // it is the type itself: the next line makes a copy
+  static_assert(!std::is_reference_v<XT>);
 
   XT copy_d = accessor<"d">(a);
 
   accessor<"print", A&, const char*>(a, "%d %s\n", 4, "vararg function called");
+  // the parameters are not needed for it
+  accessor<"print">(a, "%d %s\n", 5, "vararg function called");
 
 #if HAS_STATIC_MEMBER_FUNCTION
   accessor<"print_stat", A, const char*>("%s %d\n", "Static vararg called", 5);
+  accessor<"print_stat", A>("%s %d\n", "Static vararg called", 6);
 #else
   accessor<"print_stat", A, const char*, const char*, int>("%s %d\n", "Static vararg called", 5);
 #endif
@@ -361,10 +373,11 @@ int main() {
   accessor<"y", B>(0.1);
 
   accessor<"y", B>(0, 4.3);
-  // the same strategy as above, but with static function.
+  // the same as above with a static function: 4.3 is converted to float, 'a' to int
+  accessor<"y", B>('a', 4.3f);
 
   B *xx{};
-#if not defined(_MSC_VER)
+#if not VISUAL_STUDIO
   B X {accessor<"construct", B>()};
   xx = &X;
   B X2 = accessor<"construct", B>(1, 2.2);
@@ -402,6 +415,9 @@ int main() {
   A &&x1{accessor<"A">(thisis)};
   A &&x2{accessor<"conv_to_a">(thisis)};
   A &&x3{accessor<"conv_to_a&&">(thisis)};
+  // by the type itself
+  A &&x4{conversion_accessor<A>(thisis)};
+  A &&x5{conversion_accessor<A&&>(thisis)};
   accessor<"+">(thisis);
   accessor<"+">(thisis, thisis);
   accessor<"++">(thisis);
